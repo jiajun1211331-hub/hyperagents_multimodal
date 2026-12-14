@@ -59,6 +59,34 @@ def should_retry_tool_use(response, tool_uses=None):
     # No retry
     return False
 
+def deepseek_tool_uses(response):
+    """Read the textual tool call format returned by DeepSeek on some requests."""
+    invocations = re.findall(
+        r'<[｜|]DSML[｜|]\s*invoke\s+name="([\w-]+)"\s*>(.*?)</[｜|]DSML[｜|]\s*invoke>',
+        response,
+        re.DOTALL,
+    )
+    if not invocations:
+        return None
+    calls = []
+    for name, body in invocations:
+        parameters = re.findall(
+            r'<[｜|]DSML[｜|]\s*parameter\s+name="([\w-]+)"\s+string="(true|false)"\s*>'
+            r'(.*?)</[｜|]DSML[｜|]\s*parameter>',
+            body,
+            re.DOTALL,
+        )
+        try:
+            tool_input = {
+                key: value if is_string == "true" else json.loads(value)
+                for key, is_string, value in parameters
+            }
+        except json.JSONDecodeError:
+            continue
+        calls.append({"tool_name": name, "tool_input": tool_input})
+    return calls or None
+
+
 def check_for_tool_uses(response):
     """
     Checks if the response contains one or more tool calls in json code blocks.
@@ -77,7 +105,7 @@ def check_for_tool_uses(response):
         except json.JSONDecodeError:
             continue  # Skip malformed JSON blocks
 
-    return tool_uses if tool_uses else None
+    return tool_uses or deepseek_tool_uses(response)
 
 def process_tool_call(tools_dict, tool_name, tool_input):
     try:

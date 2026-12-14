@@ -47,7 +47,7 @@ def tool_function(command):
         text = output.read(20000).decode(errors="replace")
         if size > 20000:
             text += "\n<response clipped>"
-        return f"{text}\nExit: {code}".strip()
+        return f"{text.rstrip()}\nExit: {code}".strip()
 
 
 if __name__ == "__main__":
