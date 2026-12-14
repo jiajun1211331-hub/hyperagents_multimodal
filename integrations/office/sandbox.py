@@ -114,13 +114,16 @@ def completion(request, usage):
 
 
 def create_container(client, image, command):
+    from docker.types import LogConfig, Ulimit
+
     return client.containers.create(
         image, entrypoint=command, network_disabled=True, network_mode="none",
         stdin_open=True, cap_drop=["ALL"], security_opt=["no-new-privileges"],
         mem_limit="4g", nano_cpus=2 * 10**9, pids_limit=128,
-        ulimits=[__import__("docker").types.Ulimit(name="fsize", soft=MAX_ARTIFACT, hard=MAX_ARTIFACT)],
+        ulimits=[Ulimit(name="fsize", soft=MAX_ARTIFACT, hard=MAX_ARTIFACT)],
+        log_config=LogConfig(type="json-file", config={"max-size": "2m", "max-file": "1"}),
         environment={"HOME": "/work", "TMPDIR": "/tmp", "PYTHONDONTWRITEBYTECODE": "1",
-                     "MPLCONFIGDIR": "/tmp/matplotlib"},
+                     "MPLCONFIGDIR": "/tmp/matplotlib", "PATH": "/usr/bin:/usr/local/bin:/bin"},
     )
 
 
