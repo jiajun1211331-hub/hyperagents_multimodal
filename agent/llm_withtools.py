@@ -46,18 +46,11 @@ def should_retry_tool_use(response, tool_uses=None):
     tool_name_pos = response.find("tool_name")
     tool_input_pos = response.find("tool_input")
 
-    # Check ordering and length condition
-    if (
-        json_pos != -1
-        and tool_name_pos != -1
-        and tool_input_pos != -1
-        and json_pos < tool_name_pos < tool_input_pos
-        and len(response) >= 2000
-    ):
+    # A partially formatted call is recoverable even when the response is short.
+    if json_pos != -1 and tool_name_pos > json_pos and tool_input_pos > tool_name_pos:
         return True
+    return "<｜DSML｜" in response and "invoke" in response
 
-    # No retry
-    return False
 
 def deepseek_tool_uses(response):
     """Read the textual tool call format returned by DeepSeek on some requests."""
@@ -167,20 +160,18 @@ def chat_with_agent(
                     tool_input = tool_use['tool_input']
                     tool_output = process_tool_call(tools_dict, tool_name, tool_input)
                     num_tool_calls += 1
-                    tool_msg = f'''<json>
-    {{
-        "tool_name": "{tool_name}",
-        "tool_input": {tool_input},
-        "tool_output": "{tool_output}"
-    }}
-    </json>'''.strip()
-                    logging(f"Tool output: {repr(tool_msg)}")
+                    tool_msg = f"Result from {tool_name}:\n{tool_output}"
+                    logging(f"Tool output: {tool_msg!r}")
                     tool_msgs.append(tool_msg)
 
             # Check for retry
             if retry_tool_use:
-                logging("Error: Output context exceeded. Please try again.")
-                tool_msgs.append("Error: Output context exceeded. Please try again.")
+                num_tool_calls += 1
+                logging("Tool request could not be parsed.")
+                tool_msgs.append(
+                    "The previous tool request is invalid. Retry the call in strict JSON "
+                    "with double-quoted keys and correctly escaped newlines."
+                )
 
             # Get tool response
             response, new_msg_history, info = get_response_fn(
