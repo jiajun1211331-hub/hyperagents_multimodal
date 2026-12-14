@@ -100,7 +100,10 @@ def validated_sources(container):
 
 
 def train_evidence(run, archive, parent):
-    files = {}
+    # Preserve the upstream archive interface while publishing Train evidence only.
+    files = {"/work/evidence/archive.jsonl": encode({
+        "current_genid": archive[-1], "archive": archive,
+    }) + b"\n"}
     for node in archive:
         previous = run / f"gen_{node}"
         train = previous / "spreadsheetbench_eval"
@@ -109,6 +112,13 @@ def train_evidence(run, archive, parent):
             path = train / name
             if path.exists():
                 files[f"{prefix}/spreadsheetbench_eval/{name}"] = path.read_bytes()
+        metadata_path = previous / "metadata.json"
+        if metadata_path.is_file():
+            metadata = json.loads(metadata_path.read_bytes())
+            allowed = ("current_genid", "parent_genid", "valid_parent", "run_full_eval", "run_eval")
+            files[f"{prefix}/metadata.json"] = encode({
+                key: metadata[key] for key in allowed if key in metadata
+            })
         patch = previous / "agent_output/model_patch.diff"
         if patch.exists():
             files[f"{prefix}/model_patch.diff"] = patch.read_bytes()
@@ -183,20 +193,47 @@ def run_generation(run, node, parent, archive, baseline, cases, opts):
     return report
 
 
+def check_experiment_revision(run, experiment, archive):
+    manifest = run / "experiment.json"
+    if not manifest.exists():
+        atomically_write(manifest, encode(experiment))
+        return
+    previous = json.loads(manifest.read_bytes())
+    head = experiment["head"]
+    if {**previous, "head": head} != experiment:
+        raise ValueError("experiment configuration has changed")
+    revisions_file = run / "runner-revisions.json"
+    revisions = json.loads(revisions_file.read_bytes()) if revisions_file.exists() else []
+    active_head = revisions[-1]["head"] if revisions else previous["head"]
+    if active_head == head:
+        return
+    if os.getenv("HYPERAGENTS_ACK_EVIDENCE_UPGRADE_FROM") != active_head:
+        raise ValueError("experiment runner revision has changed")
+    changed = set(git("diff", "--name-only", active_head, head).decode().splitlines())
+    supported = {"integrations/office/experiment.py", "integrations/office/tests/test_train_evidence.py"}
+    if not changed or not changed <= supported:
+        raise ValueError("cannot resume an evidence-only change across these changed files")
+    next_gen = len(archive)
+    first_proposal = next_gen + (run / f"gen_{next_gen}/proposal.json").exists()
+    revisions.append({
+        "previous_head": active_head,
+        "head": head,
+        "archive_at_resume": archive,
+        "first_generation_using_new_evidence": first_proposal,
+        "change": "Restore the Train archive index and allowlisted generation metadata for Meta agents.",
+    })
+    atomically_write(revisions_file, encode(revisions))
+
+
 def run_locked(opts, run, cases):
     baseline = base_sources()
     experiment = {"head": git("rev-parse", "HEAD").decode().strip(), "seed": opts.seed,
                   "max_generation": opts.max_generation, "parent_selection": opts.parent_selection,
                   "model": MODEL, "baseline": source_fingerprint(baseline),
                   "partitions": {key: case_fingerprint(value) for key, value in cases.items()}}
-    manifest = run / "experiment.json"
-    if manifest.exists():
-        if json.loads(manifest.read_bytes()) != experiment:
-            raise ValueError("experiment configuration has changed")
-    else:
-        atomically_write(manifest, encode(experiment))
     archive_file = run / "archive.jsonl"
     archive = load_archive_data(archive_file)["archive"] if archive_file.exists() else []
+    check_experiment_revision(run, experiment, archive)
     if not archive:
         run_generation(run, "initial", None, archive, baseline, cases, opts)
         update_and_save_archive(run, archive, new_node="initial")
