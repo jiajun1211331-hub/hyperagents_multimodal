@@ -10,7 +10,7 @@ REPO = Path("/work/repo")
 RESULT = Path("/work/result.json")
 MODEL = "openai/deepseek-v4.1-flash"
 protocol = sys.stdout
-sys.stdin_protocol = sys.stdin
+protocol_input = sys.stdin
 sys.stdout = sys.stderr
 
 
@@ -24,7 +24,7 @@ def complete(msg, model=MODEL, temperature=0.0, max_tokens=16384, msg_history=No
     protocol.write("MODEL " + json.dumps({"messages": messages, "max_tokens": max_tokens,
                                           "temperature": temperature}) + "\n")
     protocol.flush()
-    reply = json.loads(sys.stdin_protocol.readline())
+    reply = json.loads(protocol_input.readline())
     if "text" not in reply:
         raise RuntimeError(reply.get("error", "model response missing"))
     history.append({"role": "assistant", "text": reply["text"]})
@@ -40,6 +40,9 @@ def initialize_repo():
 
 def main():
     sys.path.insert(0, str(REPO))
+    if sys.argv[1] == "adapt":
+        sys.path.insert(0, "/work/meta")
+
     # Use the original module constants and interfaces. The transport is supplied
     # by the launcher, which holds the actual model credentials.
     import agent.llm as llm
@@ -57,7 +60,7 @@ def main():
         )
 
     llm_withtools.chat_with_agent = offline_chat
-    if sys.argv[1] == "meta":
+    if sys.argv[1] in ("meta", "adapt"):
         from meta_agent import MetaAgent
         os.chdir(REPO)
         initialize_repo()

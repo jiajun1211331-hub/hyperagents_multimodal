@@ -47,7 +47,7 @@ def spreadsheet_cases(selection, tasks):
     return output
 
 
-def officeqa_cases(tasks):
+def officeqa_cases(tasks, *, development=False):
     manifest = json.loads((tasks / "officeqa-manifest.json").read_bytes())
     if manifest["image"] != OFFICEQA_IMAGE:
         raise ValueError("unexpected OfficeQA corpus image")
@@ -56,8 +56,9 @@ def officeqa_cases(tasks):
         if path.is_dir():
             task = tomllib.loads((path / "task.toml").read_text())
             cases.append(Case(task["metadata"]["uid"], path, "officeqa_pro", OFFICEQA_IMAGE, 1800))
-    if len(cases) != 133 or len({case.key for case in cases}) != 133 or len(manifest["tasks"]) != 133:
-        raise ValueError("expected 133 unique OfficeQA Pro tasks")
+    expected = len(manifest["tasks"]) if development else 133
+    if not expected or len(cases) != expected or len({case.key for case in cases}) != expected:
+        raise ValueError(f"expected {expected} unique OfficeQA tasks")
     recorded = manifest["tasks"]
     if isinstance(recorded, dict):
         recorded = list(recorded.values())

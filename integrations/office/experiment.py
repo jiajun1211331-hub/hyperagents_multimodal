@@ -17,7 +17,7 @@ from .benchmarks import (
     atomically_write, case_fingerprint, evaluate, officeqa_cases, spreadsheet_cases,
 )
 from .sandbox import (
-    CandidateError, MODEL, SPREADSHEET_IMAGE, encode, get_files, run_worker,
+    CandidateError, MODEL, OFFICEQA_IMAGE, SPREADSHEET_IMAGE, encode, get_files, run_worker,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -258,15 +258,27 @@ def evaluate_officeqa():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--smoke", type=int, choices=[1, 2, 3])
+    parser.add_argument("--adapt-tasks", type=Path,
+                        help="Separate OfficeQA development assets for one frozen-Meta adaptation")
     opts = parser.parse_args()
     paths = {role: resolve_snapshot(getattr(opts, role), opts.run) for role in ("meta", "task")}
     sources = {role: read_snapshot(path) for role, path in paths.items()}
     cases = officeqa_cases(opts.tasks)
+    development = officeqa_cases(opts.adapt_tasks, development=True) if opts.adapt_tasks else []
+    if development:
+        development_ids = {case.key for case in development}
+        holdout_ids = {case.key for case in cases}
+        development_prompts = {(case.path / "instruction.md").read_text().strip() for case in development}
+        holdout_prompts = {(case.path / "instruction.md").read_text().strip() for case in cases}
+        if development_ids & holdout_ids or development_prompts & holdout_prompts:
+            raise ValueError("development tasks overlap OfficeQA Pro")
     if opts.smoke:
         cases = cases[:opts.smoke]
     info = {role: {"path": str(path.resolve()), "sha256": source_fingerprint(sources[role])}
             for role, path in paths.items()}
-    info.update(meta_invoked=False, model=MODEL, total=len(cases))
+    info.update(meta_invoked=bool(development), model=MODEL, total=len(cases),
+                development=case_fingerprint(development) if development else None,
+                runner=git("rev-parse", "HEAD").decode().strip())
     opts.output.mkdir(parents=True, exist_ok=True)
     with (opts.output / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -274,7 +286,34 @@ def evaluate_officeqa():
         if stamp.exists() and json.loads(stamp.read_bytes()) != info:
             raise ValueError("evaluation versions changed since the first attempt")
         atomically_write(stamp, encode(info))
-        result = evaluate(cases, sources["task"], opts.output, opts.workers, info)
+        task_sources = sources["task"]
+        if development:
+            adapted = opts.output / "adapted"
+            adaptation = opts.output / "adaptation.json"
+            if adaptation.exists():
+                task_sources = read_snapshot(adapted)
+                if source_fingerprint(task_sources) != json.loads(adaptation.read_bytes())["sha256"]:
+                    raise ValueError("adapted Task snapshot changed")
+            else:
+                evidence_dir = opts.output / "development"
+                evaluate(development, task_sources, evidence_dir, opts.workers, info)
+                meta_files = {name.replace("/work/repo/", "/work/meta/", 1): data
+                              for name, data in sources["meta"].items()}
+                evidence = {f"/work/evidence/{name}": (evidence_dir / name).read_bytes()
+                            for name in ("predictions.jsonl", "report.json")}
+                _, usage, amended = run_worker(
+                    OFFICEQA_IMAGE, "adapt", {**task_sources, **meta_files, **evidence},
+                    timeout=3600, iterations=0, collect=validated_sources,
+                )
+                patch, changed = candidate_patch(task_sources, amended)
+                run_worker(OFFICEQA_IMAGE, "validate", amended, timeout=60, collect=lambda _: None)
+                write_snapshot(adapted, amended)
+                atomically_write(opts.output / "adaptation.diff", patch)
+                atomically_write(adaptation, encode({"sha256": source_fingerprint(amended),
+                                                      "changed": changed, "usage": usage}))
+                task_sources = amended
+        result = evaluate(cases, task_sources, opts.output, opts.workers,
+                          [info, source_fingerprint(task_sources)])
     print(json.dumps(result, ensure_ascii=False))
 
 
