@@ -1,0 +1,29 @@
+# SpreadsheetBench and OfficeQA Pro
+
+This integration starts from official HyperAgents commit `59a68f672dfb92c74aeb7e61535d776fb36e172d`. It uses the upstream TaskAgent and MetaAgent interfaces, initial Meta prompt, score_child_prop selection and archive format. SpreadsheetBench uses an isolated evaluation and mutation driver reached through generate_loop.py.
+
+Use Python 3.12 with docker, litellm, numpy, gitpython, matplotlib and networkx. The development machine uses its existing verified spreadsheet and OfficeQA corpus images. Supply the existing credential by setting HYPERAGENTS_CREDENTIAL_FILE or HYPERAGENTS_API_KEY in the host process. The API implementation is LiteLLM, using the pinned DeepSeek V4.1 Flash model. The runner uses Docker attach for model requests on offline containers. The host alone can send model requests upstream.
+
+```bash
+python -m integrations.office.tests.test_inheritance
+
+python generate_loop.py --domains spreadsheetbench \
+  --run_id verified400-hyperagents-v41 --max_generation 10 \
+  --parent_selection score_child_prop --eval_workers 3 --skip_staged_eval \
+  --office_selection ../spreadsheetbench_verified_400_split_50_25_25/selection.json \
+  --office_prepared ../verified400-direct-offline.gTN9qsPl/full-v2/prepared/tasks \
+  --output_dir_parent ../hyperagents-runs
+```
+
+The prepared task package uses the prior experiment's pinned workbook verifier. Before running, verify the selected raw and prepared workbook pairs match. The 50 Train tasks provide evolution evidence. The 25 Gate tasks drive selection. The 25 Sealed tasks evaluate the seed and the Gate-selected candidate after evolution. To resume, add `--resume_from` with the existing generated run directory and use the same configuration and Git revision.
+
+```bash
+python -m integrations.office.experiment \
+  --run ../hyperagents-runs/generate_verified400-hyperagents-v41 \
+  --meta best --task best --tasks ../officeqa-pro-data/tasks-v2 \
+  --output ../hyperagents-runs/officeqa-verified400-v41-best --workers 3
+```
+
+Meta and Task accept `initial`, `best`, `gen_10` or a complete snapshot directory. The direct evaluation invokes TaskAgent.forward and records both version hashes and meta_invoked=false. Add `--adapt-tasks` with a separately prepared OfficeQA development package to evaluate the specified frozen Meta Agent's effect. This mode checks for overlapping IDs and instructions, calls the specified Meta once on development evidence, saves the evolved Task and evaluates it on all 133 Pro questions.
+
+Each prompt uses only its permitted local assets. Model transport is fixed to the approved model endpoint. Evaluation reports separate model errors and graded scores, and infra failures stop the run for resume. The run directory contains the archive, parent IDs, proposal and snapshot hashes, all candidate patches and task-level reports. The experiment and per-task fingerprints protect against resuming with changed benchmark assets or agent code.
