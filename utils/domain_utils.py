@@ -1,4 +1,6 @@
 def get_domain_score_key(domain):
+    if domain == "spreadsheetbench":
+        return "overall_accuracy"
     # Human preferences domains
     if domain in ["search_arena", "paper_review", "imo_grading"]:
         return "overall_accuracy"
@@ -17,6 +19,8 @@ def get_domain_score_key(domain):
 
 
 def get_domain_splits(domain, eval_test=False):
+    if domain == "spreadsheetbench":
+        return ["train", "val", "test"] if eval_test else ["train", "val"]
     # Human preferences domains
     if domain in ["search_arena", "paper_review", "imo_grading"]:
         splits = ["train", "val"]
@@ -122,6 +126,8 @@ def get_domain_stagedeval_samples(domain):
 
 
 def get_domain_stagedeval_frac(domain):
+    if domain == "spreadsheetbench":
+        return 1.0
     # NOTE: this is hardcoded wrt get_domain_stagedeval_samples and default domain configs
     # Human preferences domains
     if domain in ["search_arena", "paper_review"]:

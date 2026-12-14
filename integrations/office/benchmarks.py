@@ -1,0 +1,158 @@
+"""Fixed task manifests and the existing SpreadsheetBench and OfficeQA scorers."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import tomllib
+
+from .sandbox import (
+    CandidateError, InfrastructureError, OFFICEQA_IMAGE, SPREADSHEET_IMAGE,
+    encode, get_files, run_verifier, run_worker,
+)
+
+
+@dataclass(frozen=True)
+class Case:
+    key: str
+    path: Path
+    domain: str
+    image: str
+    timeout: int
+
+
+def spreadsheet_cases(selection, tasks):
+    manifest = json.loads(selection.read_bytes())
+    if set(manifest) != {"train", "gate", "sealed"}:
+        raise ValueError("expected train, gate, sealed partitions")
+    counts = {"train": 50, "gate": 25, "sealed": 25}
+    if {name: len(ids) for name, ids in manifest.items()} != counts:
+        raise ValueError("wrong partition sizes")
+    if len({str(i) for ids in manifest.values() for i in ids}) != 100:
+        raise ValueError("duplicate source ID")
+    output = {}
+    for name, ids in manifest.items():
+        cases = []
+        for key in ids:
+            key = str(key)
+            if not all(part.isdecimal() for part in key.split("-")):
+                raise ValueError("invalid source ID")
+            path = tasks / f"verified400-{key}"
+            meta = json.loads((path / "tests/metadata.json").read_bytes())
+            if str(meta["source_id"]) != key or not (path / "environment/input.xlsx").is_file():
+                raise ValueError(f"task does not match selection: {key}")
+            cases.append(Case(key, path, "spreadsheetbench", SPREADSHEET_IMAGE, 1200))
+        output[name] = cases
+    return output
+
+
+def officeqa_cases(tasks):
+    manifest = json.loads((tasks / "officeqa-manifest.json").read_bytes())
+    if manifest["image"] != OFFICEQA_IMAGE:
+        raise ValueError("unexpected OfficeQA corpus image")
+    cases = []
+    for path in sorted(tasks.glob("officeqa-*")):
+        if path.is_dir():
+            task = tomllib.loads((path / "task.toml").read_text())
+            cases.append(Case(task["metadata"]["uid"], path, "officeqa_pro", OFFICEQA_IMAGE, 1800))
+    if len(cases) != 133 or len({case.key for case in cases}) != 133 or len(manifest["tasks"]) != 133:
+        raise ValueError("expected 133 unique OfficeQA Pro tasks")
+    recorded = manifest["tasks"]
+    if isinstance(recorded, dict):
+        recorded = list(recorded.values())
+    uids = {str(row["uid"]) for row in recorded if isinstance(row, dict) and "uid" in row}
+    if uids and uids != {case.key for case in cases}:
+        raise ValueError("OfficeQA directories differ from the manifest")
+    return cases
+
+
+def atomically_write(path, data):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def score_case(case, candidate, output, identity):
+    output.mkdir(parents=True, exist_ok=True)
+    result_path = output / "result.json"
+    if result_path.exists():
+        result = json.loads(result_path.read_bytes())
+        if result["identity"] != identity:
+            raise ValueError(f"resume identity mismatch for {case.key}")
+        return result
+
+    instruction = (case.path / "instruction.md").read_text().strip()
+    inputs = {"domain": case.domain, "instruction": instruction}
+    files = dict(candidate)
+    if case.domain == "spreadsheetbench":
+        files["/app/input.xlsx"] = (case.path / "environment/input.xlsx").read_bytes()
+    else:
+        inputs["answer_format"] = "Place the answer in <FINAL_ANSWER>...</FINAL_ANSWER> in the final response."
+    files["/work/task.json"] = encode(inputs)
+
+    def collect(container):
+        paths = get_files(container, "/work/trace.txt", missing=True)
+        if case.domain == "spreadsheetbench":
+            paths.update(get_files(container, "/logs/artifacts/output.xlsx", missing=True))
+        return paths
+
+    try:
+        result, usage, artifacts = run_worker(
+            case.image, "task", files, timeout=case.timeout, collect=collect
+        )
+        error = None
+    except CandidateError as exc:
+        result, usage, artifacts, error = {"final": ""}, [], {}, str(exc)
+    final = result.get("final", "")
+    if "trace.txt" in artifacts:
+        atomically_write(output / "trace.txt", artifacts["trace.txt"])
+    payload = {f"/tests/{path.name}": path.read_bytes() for path in (case.path / "tests").iterdir()
+               if path.is_file()}
+    payload["/logs/verifier/.keep"] = b""
+    if case.domain == "spreadsheetbench":
+        if "output.xlsx" in artifacts:
+            atomically_write(output / "output.xlsx", artifacts["output.xlsx"])
+            payload["/logs/artifacts/output.xlsx"] = artifacts["output.xlsx"]
+        score = run_verifier(case.image, payload) if "output.xlsx" in artifacts else 0.0
+    else:
+        payload["/logs/agent/codex.txt"] = encode(
+            {"type": "item.completed", "item": {"type": "agent_message", "text": final}}
+        )
+        score = run_verifier(case.image, payload)
+    if score not in (0, 1):
+        raise InfrastructureError(f"unexpected reward on {case.key}")
+    result = {"id": case.key, "score": score, "identity": identity, "final": final,
+              "candidate_error": error, "usage": usage}
+    atomically_write(result_path, encode(result))
+    return result
+
+
+def case_fingerprint(cases):
+    digest = hashlib.sha256()
+    for case in cases:
+        digest.update(encode([case.domain, case.key, case.image]))
+        for entry in [case.path / "instruction.md", case.path / "task.toml",
+                      *sorted((case.path / "tests").glob("*")),
+                      case.path / "environment/input.xlsx"]:
+            if entry.is_file():
+                digest.update(encode(entry.relative_to(case.path).as_posix()))
+                digest.update(hashlib.sha256(entry.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def evaluate(cases, candidate, output, workers, identity):
+    output.mkdir(parents=True, exist_ok=True)
+    run_identity = hashlib.sha256(encode([identity, case_fingerprint(cases)])).hexdigest()
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [
+            executor.submit(score_case, case, candidate, output / "tasks" / case.key, run_identity)
+            for case in cases
+        ]
+        records = [future.result() for future in futures]
+    passed = int(sum(record["score"] for record in records))
+    report = {"overall_accuracy": passed / len(cases), "passed": passed, "total": len(cases),
+              "identity": run_identity, "candidate_errors": sum(x["candidate_error"] is not None for x in records)}
+    atomically_write(output / "predictions.jsonl", b"".join(encode(r) + b"\n" for r in records))
+    atomically_write(output / "report.json", encode(report))
+    return report

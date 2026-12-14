@@ -1,12 +1,4 @@
-import backoff
-import os
 from typing import Tuple
-import requests
-import litellm
-from dotenv import load_dotenv
-import json
-
-load_dotenv()
 
 MAX_TOKENS = 16384
 
@@ -25,14 +17,6 @@ GEMINI_3_MODEL = "gemini/gemini-3-pro-preview"
 GEMINI_MODEL = "gemini/gemini-2.5-pro"
 GEMINI_FLASH_MODEL = "gemini/gemini-2.5-flash"
 
-litellm.drop_params=True
-
-@backoff.on_exception(
-    backoff.expo,
-    (requests.exceptions.RequestException, json.JSONDecodeError, KeyError),
-    max_time=600,
-    max_value=60,
-)
 def get_response_from_llm(
     msg: str,
     model: str = OPENAI_MODEL,
@@ -40,6 +24,20 @@ def get_response_from_llm(
     max_tokens: int = MAX_TOKENS,
     msg_history=None,
 ) -> Tuple[str, list, dict]:
+    import litellm
+    import backoff
+    import json
+    import requests
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    litellm.drop_params = True
+    completion = backoff.on_exception(
+        backoff.expo,
+        (requests.exceptions.RequestException, json.JSONDecodeError, KeyError),
+        max_time=600,
+        max_value=60,
+    )(litellm.completion)
     if msg_history is None:
         msg_history = []
 
@@ -74,7 +72,7 @@ def get_response_from_llm(
         else:
             completion_kwargs["max_tokens"] = max_tokens
 
-    response = litellm.completion(**completion_kwargs)
+    response = completion(**completion_kwargs)
     response_text = response['choices'][0]['message']['content']  # pyright: ignore
     new_msg_history.append({"role": "assistant", "content": response['choices'][0]['message']['content']})
 

@@ -1,0 +1,282 @@
+"""Run SpreadsheetBench with upstream HyperAgents selection and agent interfaces."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+from utils.gl_utils import (
+    get_readme_description, load_archive_data, select_parent, update_and_save_archive,
+)
+from .benchmarks import (
+    atomically_write, case_fingerprint, evaluate, officeqa_cases, spreadsheet_cases,
+)
+from .sandbox import (
+    CandidateError, MODEL, SPREADSHEET_IMAGE, encode, get_files, run_worker,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def git(*args, cwd=ROOT):
+    return subprocess.check_output(["git", "-C", str(cwd), *args])
+
+
+def base_sources():
+    tracked = git("ls-files", "-z").decode().split("\0")
+    baseline = {f"/work/repo/{name}": (ROOT / name).read_bytes()
+                for name in tracked if name and source_path(name)}
+    baseline["/work/repo/README.md"] = get_readme_description().encode()
+    return baseline
+
+
+def source_path(name):
+    path = Path(name)
+    if any(part.startswith(".") or part == "__pycache__" for part in path.parts):
+        return False
+    if not path.suffix.lower() in {".py", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".sh"}:
+        return False
+    protected = {"domains", "integrations", "analysis", "baselines", "outputs",
+                 "generate_loop.py", "run_meta_agent.py", "run_task_agent.py",
+                 "requirements.txt", "requirements_dev.txt", "select_next_parent.py", "setup_initial.sh"}
+    return path.parts[0] not in protected
+
+
+def source_fingerprint(sources):
+    manifest = [(key, hashlib.sha256(data).hexdigest()) for key, data in sorted(sources.items())]
+    return hashlib.sha256(encode(manifest)).hexdigest()
+
+
+def read_snapshot(path):
+    path = path.resolve(strict=True)
+    sources = {"/work/repo/" + entry.relative_to(path).as_posix(): entry.read_bytes()
+               for entry in path.rglob("*") if entry.is_file() and not entry.is_symlink()
+               and source_path(entry.relative_to(path).as_posix())}
+    if not all(f"/work/repo/{file}" in sources for file in ("meta_agent.py", "task_agent.py", "agent/llm.py")):
+        raise ValueError(f"incomplete agent snapshot: {path}")
+    return sources
+
+
+def write_snapshot(path, sources):
+    for name, data in sources.items():
+        entry = path / name.removeprefix("/work/repo/")
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        atomically_write(entry, data)
+
+
+def candidate_patch(before, after):
+    with tempfile.TemporaryDirectory() as sandbox:
+        tree = Path(sandbox)
+        git("init", "-q", cwd=tree)
+        write_snapshot(tree, before)
+        git("add", "--force", ".", cwd=tree)
+        original = git("write-tree", cwd=tree).decode().strip()
+        for key in before.keys() - after.keys():
+            (tree / key.removeprefix("/work/repo/")).unlink()
+        write_snapshot(tree, after)
+        git("add", "--all", "--force", cwd=tree)
+        changed = git("diff", "--cached", "--name-only", original, cwd=tree).decode().splitlines()
+        return git("diff", "--cached", "--binary", original, cwd=tree), changed
+
+
+def validated_sources(container):
+    archived = get_files(container, "/work/repo")
+    files = {f"/work/{path}": data for path, data in archived.items()
+             if path.startswith("repo/") and source_path(path.removeprefix("repo/"))}
+    if sum(map(len, files.values())) > 4 * 1024**2:
+        raise CandidateError("candidate repository exceeds limit")
+    for path, data in files.items():
+        if path.endswith(".py"):
+            try:
+                compile(data, path, "exec")
+            except SyntaxError as exc:
+                raise CandidateError(f"invalid Python: {path}:{exc.lineno}") from None
+    return files
+
+
+def train_evidence(run, archive, parent):
+    files = {}
+    for node in archive:
+        previous = run / f"gen_{node}"
+        train = previous / "spreadsheetbench_eval"
+        prefix = f"/work/evidence/gen_{node}"
+        for name in ("report.json", "predictions.jsonl"):
+            path = train / name
+            if path.exists():
+                files[f"{prefix}/spreadsheetbench_eval/{name}"] = path.read_bytes()
+        patch = previous / "agent_output/model_patch.diff"
+        if patch.exists():
+            files[f"{prefix}/model_patch.diff"] = patch.read_bytes()
+    previous = run / f"gen_{parent}/spreadsheetbench_eval/tasks"
+    # The full Train report is available for each evaluated generation. Preserve
+    # traces for the selected parent where a solve failed.
+    for result_path in sorted(previous.glob("*/result.json")):
+        result = json.loads(result_path.read_bytes())
+        trace = result_path.with_name("trace.txt")
+        if result["score"] == 0 and trace.exists():
+            target = f"/work/evidence/gen_{parent}/spreadsheetbench_eval/traces/{result['id']}.txt"
+            files[target] = trace.read_bytes()[-64_000:]
+    files["/work/evidence/README.md"] = (
+        f"Selected parent: gen_{parent}. Training feedback from SpreadsheetBench.\n"
+        "The separate validation and held-out assessments are private.\n"
+    ).encode()
+    return files
+
+
+def run_generation(run, node, parent, archive, baseline, cases, opts):
+    folder = run / f"gen_{node}"
+    folder.mkdir(parents=True, exist_ok=True)
+    snapshot = folder / "snapshot"
+    prepared = folder / "proposal.json"
+    patchfile = folder / "agent_output/model_patch.diff"
+    if prepared.exists():
+        proposal = json.loads(prepared.read_bytes())
+        if proposal["parent_genid"] != parent:
+            raise ValueError(f"parent changed after proposal for gen_{node}")
+        sources = read_snapshot(snapshot) if proposal["valid_proposal"] else None
+        if sources and source_fingerprint(sources) != proposal["snapshot_sha256"]:
+            raise ValueError(f"snapshot changed after proposal for gen_{node}")
+    else:
+        sources = baseline
+        proposal = {"current_genid": node, "parent_genid": parent, "prev_patch_files": [],
+                    "curr_patch_files": [], "model": MODEL, "valid_proposal": True,
+                    "changed": [], "mutation_usage": []}
+        if parent is not None:
+            parent_folder = run / f"gen_{parent}"
+            before = read_snapshot(parent_folder / "snapshot")
+            parent_meta = json.loads((parent_folder / "metadata.json").read_bytes())
+            proposal["prev_patch_files"] = parent_meta["prev_patch_files"] + parent_meta["curr_patch_files"]
+            try:
+                _, usage, sources = run_worker(
+                    SPREADSHEET_IMAGE, "meta", {**before, **train_evidence(run, archive, parent)},
+                    timeout=3600, iterations=opts.max_generation - int(node), collect=validated_sources,
+                )
+                proposal["mutation_usage"] = usage
+                if not sources:
+                    raise CandidateError("empty repository")
+                patch, changed = candidate_patch(before, sources)
+                patchfile.parent.mkdir(exist_ok=True)
+                atomically_write(patchfile, patch)
+                proposal.update(curr_patch_files=[str(patchfile)], changed=changed)
+                run_worker(SPREADSHEET_IMAGE, "validate", sources, timeout=60, collect=lambda _: None)
+            except CandidateError as exc:
+                proposal.update(valid_proposal=False, candidate_error=str(exc))
+                sources = None
+        if sources is not None:
+            write_snapshot(snapshot, sources)
+            proposal["snapshot_sha256"] = source_fingerprint(sources)
+        atomically_write(prepared, encode(proposal))
+
+    report = dict(proposal)
+    if sources is not None:
+        for partition, label in (("train", ""), ("gate", "_val")):
+            metrics = evaluate(cases[partition], sources, folder / f"spreadsheetbench_eval{label}",
+                               opts.eval_workers, proposal["snapshot_sha256"])
+            print(f"Gen {node} {partition}: {metrics['passed']}/{metrics['total']}", flush=True)
+    report.update(run_eval=sources is not None, run_full_eval=sources is not None, valid_parent=sources is not None)
+    atomically_write(folder / "metadata.json", encode(report))
+    return report
+
+
+def run_locked(opts, run, cases):
+    baseline = base_sources()
+    experiment = {"head": git("rev-parse", "HEAD").decode().strip(), "seed": opts.seed,
+                  "max_generation": opts.max_generation, "parent_selection": opts.parent_selection,
+                  "model": MODEL, "baseline": source_fingerprint(baseline),
+                  "partitions": {key: case_fingerprint(value) for key, value in cases.items()}}
+    manifest = run / "experiment.json"
+    if manifest.exists():
+        if json.loads(manifest.read_bytes()) != experiment:
+            raise ValueError("experiment configuration has changed")
+    else:
+        atomically_write(manifest, encode(experiment))
+    archive_file = run / "archive.jsonl"
+    archive = load_archive_data(archive_file)["archive"] if archive_file.exists() else []
+    if not archive:
+        run_generation(run, "initial", None, archive, baseline, cases, opts)
+        update_and_save_archive(run, archive, new_node="initial")
+    for node in range(len(archive), opts.max_generation + 1):
+        random.seed(f"{opts.seed}:{node}")
+        parent = select_parent(archive, run, ["spreadsheetbench"], method=opts.parent_selection)
+        print(f"Gen {node} parent {parent}", flush=True)
+        run_generation(run, node, parent, archive, baseline, cases, opts)
+        update_and_save_archive(run, archive, new_node=node)
+    best = select_parent(archive, run, ["spreadsheetbench"], method="best")
+    atomically_write(run / "best.json", encode({"genid": best}))
+    for node in dict.fromkeys(["initial", best]):
+        folder = run / f"gen_{node}"
+        sources = read_snapshot(folder / "snapshot")
+        metrics = evaluate(cases["sealed"], sources, folder / "spreadsheetbench_eval_test",
+                           opts.eval_workers, source_fingerprint(sources))
+        print(f"Gen {node} sealed: {metrics['passed']}/{metrics['total']}", flush=True)
+    atomically_write(run / "complete.json", encode({"archive": archive, "best": best}))
+    return best
+
+
+def evolve(opts):
+    if not opts.office_selection or not opts.office_prepared or not (opts.output_dir_parent or opts.resume_from):
+        raise ValueError("spreadsheetbench requires --office_selection, --office_prepared and an output or resume path")
+    if opts.eval_test or opts.meta_patch_files or opts.edit_select_parent or opts.run_baseline:
+        raise ValueError("unsupported SpreadsheetBench evolution option")
+    if not opts.resume_from and not opts.run_id:
+        raise ValueError("provide a unique --run_id")
+    run = Path(opts.resume_from or (Path(opts.output_dir_parent) / f"generate_{opts.run_id}")).resolve()
+    run.mkdir(parents=True, exist_ok=True)
+    cases = spreadsheet_cases(Path(opts.office_selection), Path(opts.office_prepared))
+    if opts.office_smoke:
+        cases = {key: entries[:opts.office_smoke] for key, entries in cases.items()}
+    with (run / "run.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return run_locked(opts, run, cases)
+
+
+def resolve_snapshot(reference, run):
+    path = Path(reference)
+    if path.is_dir():
+        return path
+    if reference == "best":
+        reference = str(json.loads((run / "best.json").read_bytes())["genid"])
+    if reference in ("initial", "0", "gen_0"):
+        return run / "gen_initial/snapshot"
+    generation = reference.removeprefix("gen_")
+    if not generation.isdecimal():
+        raise ValueError(f"unknown snapshot reference: {reference}")
+    return run / f"gen_{generation}/snapshot"
+
+
+def evaluate_officeqa():
+    parser = argparse.ArgumentParser(description="Evaluate a selected Task Agent on OfficeQA Pro")
+    parser.add_argument("--run", required=True, type=Path)
+    parser.add_argument("--meta", required=True)
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--tasks", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--smoke", type=int, choices=[1, 2, 3])
+    opts = parser.parse_args()
+    paths = {role: resolve_snapshot(getattr(opts, role), opts.run) for role in ("meta", "task")}
+    sources = {role: read_snapshot(path) for role, path in paths.items()}
+    cases = officeqa_cases(opts.tasks)
+    if opts.smoke:
+        cases = cases[:opts.smoke]
+    info = {role: {"path": str(path.resolve()), "sha256": source_fingerprint(sources[role])}
+            for role, path in paths.items()}
+    info.update(meta_invoked=False, model=MODEL, total=len(cases))
+    opts.output.mkdir(parents=True, exist_ok=True)
+    with (opts.output / "run.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stamp = opts.output / "agents.json"
+        if stamp.exists() and json.loads(stamp.read_bytes()) != info:
+            raise ValueError("evaluation versions changed since the first attempt")
+        atomically_write(stamp, encode(info))
+        result = evaluate(cases, sources["task"], opts.output, opts.workers, info)
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    evaluate_officeqa()

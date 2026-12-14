@@ -1032,6 +1032,7 @@ if __name__ == "__main__":
         choices=[
             "search_arena",
             "paper_review",
+            "spreadsheetbench",
             "balrog_babyai",
             "balrog_babaisai",
             "balrog_minihack",
@@ -1151,7 +1152,19 @@ if __name__ == "__main__":
         action="store_true",
         help="Whether to allow the agent to edit the selection mechanism",
     )
+    parser.add_argument("--office_selection")
+    parser.add_argument("--office_prepared")
+    parser.add_argument("--office_smoke", type=int, choices=[1, 2, 3])
+    parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+
+    if "spreadsheetbench" in args.domains:
+        if args.domains != ["spreadsheetbench"]:
+            parser.error("spreadsheetbench runs as a single domain")
+        from integrations.office.experiment import evolve
+
+        evolve(args)
+        raise SystemExit(0)
 
     # Post-parse validation
     if args.optimize_option == "only_ensemble" and args.agent_archive_path is None:

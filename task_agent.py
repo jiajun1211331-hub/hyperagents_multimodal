@@ -29,7 +29,10 @@ Respond in JSON format with the following schema:
     "response": ...
 }}
 </json>"""
-        new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log)
+        new_msg_history = chat_with_agent(
+            instruction, model=self.model, msg_history=[], logging=self.log,
+            tools_available=["bash", "edit"] if domain in {"spreadsheetbench", "officeqa_pro"} else [],
+        )
 
         # Extract the response
         prediction = "None"
