@@ -1,5 +1,6 @@
 """Docker isolation and a bounded, host-side model transport."""
 
+from contextlib import closing
 import io
 import json
 import os
@@ -126,7 +127,7 @@ def create_container(client, image, command):
 def run_worker(image, mode, files, *, timeout, collect, iterations=0):
     import docker
 
-    with docker.from_env(timeout=180) as client:
+    with closing(docker.from_env(timeout=180)) as client:
         container = create_container(
             client, image, ["/usr/bin/python3", "-B", "/office_worker.py", mode, str(iterations)]
         )
@@ -189,7 +190,7 @@ def run_worker(image, mode, files, *, timeout, collect, iterations=0):
 def run_verifier(image, files):
     import docker
 
-    with docker.from_env(timeout=180) as client:
+    with closing(docker.from_env(timeout=180)) as client:
         container = create_container(client, image, ["/bin/sh", "/tests/test.sh"])
         try:
             put_files(container, files)
