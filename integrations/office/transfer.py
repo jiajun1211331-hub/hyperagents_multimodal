@@ -1,0 +1,175 @@
+"""Controlled OfficeQA transfer: initial Task vs frozen Meta adapting the same Task."""
+
+import argparse
+import fcntl
+import json
+from pathlib import Path
+import statistics
+import tempfile
+import time
+
+from .benchmarks import atomically_write, case_fingerprint, evaluate, officeqa_cases
+from .experiment import (
+    candidate_patch, git, read_snapshot, resolve_snapshot, source_fingerprint,
+    validated_sources, write_snapshot,
+)
+from .sandbox import (
+    InfrastructureError, MODEL, OFFICEQA_IMAGE, encode, get_files, run_worker,
+)
+
+
+def partition(tasks):
+    cases = {case.key: case for case in officeqa_cases(tasks)}
+    rows = json.loads((tasks / "officeqa-manifest.json").read_bytes())["tasks"]
+    ordered = [cases[row["uid"]] for row in rows]
+    if len(ordered) != 133 or len({case.key for case in ordered}) != 133:
+        raise ValueError("invalid manifest order")
+    if len({(c.path / "instruction.md").read_text().strip() for c in ordered}) != 133:
+        raise ValueError("duplicate OfficeQA instruction")
+    return ordered[:5], ordered[5:]
+
+
+def evidence(support, folder):
+    # Never mount a task package, a verifier, or the host output directory.
+    root = "/work/evidence/"
+    files = {root + "README.md": (
+        b"OfficeQA Pro support runs. Inspect the instructions, results and traces. "
+        b"Adapt the TaskAgent for unseen OfficeQA Pro questions. The external MetaAgent "
+        b"is fixed. Do not hardcode example-specific content or answers.\n"
+    ), root + "report.json": (folder / "report.json").read_bytes()}
+    for case in support:
+        out = folder / "tasks" / case.key
+        result = json.loads((out / "result.json").read_bytes())
+        if result["id"] != case.key:
+            raise ValueError("wrong support result")
+        prefix = root + case.key + "/"
+        files[prefix + "instruction.md"] = (case.path / "instruction.md").read_bytes()
+        files[prefix + "result.json"] = encode({
+            k: result[k] for k in ("id", "score", "final", "candidate_error")
+        })
+        trace = out / "trace.txt"
+        if trace.exists():
+            files[prefix + "trace.txt"] = trace.read_bytes()[-64000:]
+    return files
+
+
+def adapt_once(task, meta, support, folder, remaining):
+    frozen = {k.replace("/work/repo/", "/work/meta/", 1): v for k, v in meta.items()}
+
+    def collect(container):
+        trace = get_files(container, "/work/trace.txt", missing=True)
+        if "trace.txt" in trace:
+            atomically_write(folder / "meta_trace.txt", trace["trace.txt"])
+        return validated_sources(container)
+
+    _, usage, child = run_worker(
+        OFFICEQA_IMAGE, "transfer", {**task, **frozen, **evidence(support, folder / "support")},
+        timeout=3600, iterations=remaining, collect=collect,
+    )
+    # Never propagate edits to the worker tree's unused Meta entry point.
+    child["/work/repo/meta_agent.py"] = task["/work/repo/meta_agent.py"]
+    diff, changed = candidate_patch(task, child)
+    atomically_write(folder / "task.diff", diff)
+    run_worker(OFFICEQA_IMAGE, "validate", child, timeout=60, collect=lambda _: None)
+    return child, {"changed": changed, "usage": usage}
+
+
+def adapt(task, meta, support, output, workers, identity, rounds):
+    for step in range(1, rounds + 1):
+        folder = output / f"round_{step}"
+        folder.mkdir(exist_ok=True)
+        parent = source_fingerprint(task)
+        stamp = folder / "round.json"
+        if not stamp.exists():
+            report = evaluate(support, task, folder / "support", workers,
+                              [identity, "support", step, parent])
+            print(f"{folder}: support {report['passed']}/5, invoking frozen Meta", flush=True)
+            if report["candidate_errors"] == len(support):
+                raise RuntimeError("all support runs failed to execute")
+            proposed, details = adapt_once(task, meta, support, folder, rounds - step)
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                path = Path(temp) / "snapshot"
+                write_snapshot(path, proposed)
+                if source_fingerprint(read_snapshot(path)) != source_fingerprint(proposed):
+                    raise ValueError("snapshot did not round-trip")
+                # Only an interrupted attempt without a round stamp can leave an orphan.
+                target = folder / "snapshot"
+                if target.exists():
+                    target.rename(folder / f"interrupted-{time.time_ns()}")
+                path.rename(target)
+            atomically_write(stamp, encode(dict(details, parent=parent, step=step,
+                meta=source_fingerprint(meta), task=source_fingerprint(proposed),
+                support=report, remaining=rounds - step)))
+        checkpoint = json.loads(stamp.read_bytes())
+        task = read_snapshot(folder / "snapshot")
+        if (checkpoint["parent"] != parent or checkpoint["task"] != source_fingerprint(task)
+                or checkpoint["meta"] != source_fingerprint(meta) or checkpoint["step"] != step):
+            raise ValueError("adaptation checkpoint mismatch")
+        print(f"{folder}: {checkpoint['changed']}", flush=True)
+        if not checkpoint["changed"]:
+            break
+    return task
+
+
+def run(opts):
+    support, query = partition(opts.tasks)
+    initial = read_snapshot(resolve_snapshot("initial", opts.run))
+    meta = read_snapshot(resolve_snapshot(opts.meta, opts.run)) if opts.arm == "C" else None
+    config = dict(arm=opts.arm, model=MODEL, runner=git("rev-parse", "HEAD").decode().strip(),
+                  task=source_fingerprint(initial), meta=source_fingerprint(meta) if meta else None,
+                  meta_version=opts.meta if meta else None, meta_invoked=bool(meta),
+                  support=[c.key for c in support], query=[c.key for c in query],
+                  dataset=case_fingerprint(support + query), workers=opts.workers,
+                  max_rounds=opts.rounds if meta else 0, repeats=opts.repeats)
+    stamp = opts.output / "config.json"
+    if stamp.exists() and json.loads(stamp.read_bytes()) != config:
+        raise ValueError("configuration changed, choose a new output directory")
+    atomically_write(stamp, encode(config))
+    reports = []
+    for trial in range(1, opts.repeats + 1):
+        output = opts.output / f"trial_{trial}"
+        output.mkdir(exist_ok=True)
+        identity = [config, trial]
+        task = initial
+        if meta:
+            task = adapt(task, meta, support, output, opts.workers, identity, opts.rounds)
+        task_hash = source_fingerprint(task)
+        atomically_write(output / "query_task.json", encode({"task": task_hash}))
+        print(f"{output}: evaluating {len(query)} queries on {task_hash}", flush=True)
+        report = evaluate(query, task, output / "query", opts.workers, [identity, "query", task_hash])
+        reports.append(report)
+        scores = [r["overall_accuracy"] for r in reports]
+        summary = dict(reports=reports, mean=statistics.mean(scores),
+                       std=statistics.stdev(scores) if trial > 1 else None)
+        atomically_write(opts.output / "summary.json", encode(summary))
+        print(f"{output}: {report}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arm", choices=["A", "C"], required=True)
+    for name in ("tasks", "run", "output"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--meta", default="gen_5")
+    parser.add_argument("--rounds", type=int, choices=range(1, 6), default=5)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--repeats", type=int, default=3)
+    opts = parser.parse_args()
+    if min(opts.repeats, opts.workers) < 1:
+        parser.error("workers and repeats must be positive")
+    opts.output.mkdir(parents=True, exist_ok=True)
+    with (opts.output / "run.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for attempt in range(4):
+            try:
+                return run(opts)
+            except InfrastructureError as exc:
+                if attempt == 3:
+                    raise
+                delay = 60 * 2**attempt
+                print(f"{exc}, resuming from checkpoints in {delay}s", flush=True)
+                time.sleep(delay)
+
+
+if __name__ == "__main__":
+    main()

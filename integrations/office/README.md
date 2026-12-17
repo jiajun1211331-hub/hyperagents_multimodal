@@ -27,3 +27,23 @@ python -m integrations.office.experiment \
 Meta and Task accept `initial`, `best`, `gen_10` or a complete snapshot directory. The direct evaluation invokes TaskAgent.forward and records both version hashes and meta_invoked=false. Add `--adapt-tasks` with a separately prepared OfficeQA development package to evaluate the specified frozen Meta Agent's effect. This mode checks for overlapping IDs and instructions, calls the specified Meta once on development evidence, saves the evolved Task and evaluates it on all 133 Pro questions.
 
 Each prompt uses only its permitted local assets. Model transport is fixed to the approved model endpoint. Evaluation reports separate model errors and graded scores, and infra failures stop the run for resume. The run directory contains the archive, parent IDs, proposal and snapshot hashes, all candidate patches and task-level reports. The experiment and per-task fingerprints protect against resuming with changed benchmark assets or agent code.
+
+### Frozen Meta transfer on OfficeQA Pro
+
+Run each arm in a separate process with a separate output directory. Use the same
+source run and tasks-v2 package for both. For example, inside the checkout:
+
+```bash
+python -u -m integrations.office.transfer --arm C --meta gen_5 --rounds 5 \
+  --workers 4 --repeats 3 --run ../hyperagents-runs/generate_verified400-hyperagents-v41-r2 \
+  --tasks ../officeqa-pro-data/tasks-v2 --output ../hyperagents-runs/officeqa-transfer/C
+```
+
+For A, change the arm and output directory to A. Both use the initial Task.
+The first five manifest rows are support and the other 128 rows are query.
+Only C adapts. Each round presents the frozen Meta with current support instructions,
+predictions, grades and trace tails, then validates the edited Task. An unchanged
+Task ends adaptation early. There is no query-based selection. Each repeat starts
+fresh, with its own adaptation and evaluation checkpoints. Reuse the same command
+to resume. Each arm writes config.json, trial directories and a running summary.json
+with mean accuracy and sample standard deviation. API calls can be nondeterministic.

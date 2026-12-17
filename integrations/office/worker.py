@@ -40,7 +40,7 @@ def initialize_repo():
 
 def main():
     sys.path.insert(0, str(REPO))
-    if sys.argv[1] == "adapt":
+    if sys.argv[1] in ("adapt", "transfer"):
         sys.path.insert(0, "/work/meta")
 
     # Use the original module constants and interfaces. The transport is supplied
@@ -53,6 +53,13 @@ def main():
     original_chat = llm_withtools.chat_with_agent
 
     def offline_chat(msg, *args, **kwargs):
+        if sys.argv[1] == "transfer":
+            msg = (
+                "Adapt only the worker in /work/repo for unseen OfficeQA Pro questions. "
+                "The Meta Agent in /work/meta is frozen. Leave meta_agent.py unchanged. "
+                "Use the support feedback in /work/evidence, without embedding example "
+                "questions, identifiers or answers in code.\n\n" + msg
+            )
         return original_chat(
             "Use only local tools and files. All network access is forbidden. "
             "Never fetch external data or benchmark answers.\n\n" + msg,
@@ -60,7 +67,7 @@ def main():
         )
 
     llm_withtools.chat_with_agent = offline_chat
-    if sys.argv[1] in ("meta", "adapt"):
+    if sys.argv[1] in ("meta", "adapt", "transfer"):
         from meta_agent import MetaAgent
         os.chdir(REPO)
         initialize_repo()
