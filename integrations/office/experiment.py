@@ -16,6 +16,7 @@ from utils.gl_utils import (
 from .benchmarks import (
     atomically_write, case_fingerprint, evaluate, officeqa_cases, spreadsheet_cases,
 )
+from .greedy import GreedyChain
 from .sandbox import (
     CandidateError, MODEL, OFFICEQA_IMAGE, SPREADSHEET_IMAGE, encode, get_files, run_worker,
 )
@@ -225,6 +226,17 @@ def check_experiment_revision(run, experiment, archive):
     atomically_write(revisions_file, encode(revisions))
 
 
+def consider_generation(chain, run, node):
+    folder = run / f"gen_{node}"
+    proposal = json.loads((folder / "metadata.json").read_bytes())
+    if proposal["current_genid"] != node:
+        raise ValueError(f"generation mismatch in {folder}")
+    gate = None
+    if proposal["valid_proposal"]:
+        gate = json.loads((folder / "spreadsheetbench_eval_val/report.json").read_bytes())
+    chain.consider(proposal, gate)
+
+
 def run_locked(opts, run, cases):
     baseline = base_sources()
     experiment = {"head": git("rev-parse", "HEAD").decode().strip(), "seed": opts.seed,
@@ -237,13 +249,22 @@ def run_locked(opts, run, cases):
     if not archive:
         run_generation(run, "initial", None, archive, baseline, cases, opts)
         update_and_save_archive(run, archive, new_node="initial")
+    chain = None
+    if opts.parent_selection == "greedy":
+        chain = GreedyChain(len(cases["gate"]))
+        for node in archive:
+            consider_generation(chain, run, node)
     for node in range(len(archive), opts.max_generation + 1):
         random.seed(f"{opts.seed}:{node}")
-        parent = select_parent(archive, run, ["spreadsheetbench"], method=opts.parent_selection)
+        parent = chain.head if chain else select_parent(
+            archive, run, ["spreadsheetbench"], method=opts.parent_selection)
         print(f"Gen {node} parent {parent}", flush=True)
         run_generation(run, node, parent, archive, baseline, cases, opts)
+        if chain:
+            consider_generation(chain, run, node)
+            print(f"Gen {node} {chain.history[-1]['reason']}, incumbent {chain.head}", flush=True)
         update_and_save_archive(run, archive, new_node=node)
-    best = select_parent(archive, run, ["spreadsheetbench"], method="best")
+    best = chain.head if chain else select_parent(archive, run, ["spreadsheetbench"], method="best")
     atomically_write(run / "best.json", encode({"genid": best}))
     for node in dict.fromkeys(["initial", best]):
         folder = run / f"gen_{node}"

@@ -1070,8 +1070,8 @@ if __name__ == "__main__":
         "--parent_selection",
         type=str,
         default="score_child_prop",
-        choices=["random", "latest", "best", "score_prop", "score_child_prop"],
-        help="Parent selection method",
+        choices=["random", "latest", "best", "score_prop", "score_child_prop", "greedy"],
+        help="Parent selection method (greedy: SpreadsheetBench only, strict Gate improvement)",
     )
     parser.add_argument(
         "--resume_from",
@@ -1157,6 +1157,9 @@ if __name__ == "__main__":
     parser.add_argument("--office_smoke", type=int, choices=[1, 2, 3])
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+
+    if args.parent_selection == "greedy" and args.domains != ["spreadsheetbench"]:
+        parser.error("--parent_selection greedy requires --domains spreadsheetbench")
 
     if "spreadsheetbench" in args.domains:
         if args.domains != ["spreadsheetbench"]:
