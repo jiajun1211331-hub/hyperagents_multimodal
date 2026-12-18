@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import tempfile
 
@@ -264,27 +265,107 @@ def archive_attempt(run, archive, node):
     atomically_write(path, previous + entry + b"\n")
 
 
+def import_lineage(run, source, experiment, cases):
+    """Import only the selected ancestry, without mutating old runs or copying Sealed."""
+    prior = source.parent
+    previous = json.loads((prior / "experiment.json").read_bytes())
+    for key in ("baseline", "model", "partitions", "seed"):
+        if previous[key] != experiment[key]:
+            raise ValueError(f"source experiment mismatch: {key}")
+    ancestors = []
+    while True:
+        meta = json.loads((source / "metadata.json").read_bytes())
+        node = meta["current_genid"]
+        if source.name != f"gen_{node}" or not meta["valid_proposal"]:
+            raise ValueError(f"invalid source snapshot: {source}")
+        ancestors.append((source, meta))
+        if len(ancestors) > experiment["max_generation"]:
+            raise ValueError("ancestry exceeds generation budget")
+        parent = meta["parent_genid"]
+        if parent is None:
+            break
+        if parent != "initial" and not (type(parent) is int and 0 < parent < node):
+            raise ValueError(f"invalid source parent: {parent}")
+        source = prior / f"gen_{parent}"
+
+    chain = GreedyChain(len(cases["gate"]), one_based=True)
+    patches = []
+    entries = []
+    with tempfile.TemporaryDirectory(dir=run) as tmp:
+        for i, (folder, meta) in enumerate(reversed(ancestors), 1):
+            target = Path(tmp) / f"gen_{i}"
+            target.mkdir()
+            for name in ("snapshot", "spreadsheetbench_eval", "spreadsheetbench_eval_val"):
+                shutil.copytree(folder / name, target / name)
+            digest = source_fingerprint(read_snapshot(target / "snapshot"))
+            if digest != meta["snapshot_sha256"] or (i == 1 and digest != previous["baseline"]):
+                raise ValueError(f"source hash mismatch: {folder}")
+            for split, suffix in (("train", ""), ("gate", "_val")):
+                base = target / f"spreadsheetbench_eval{suffix}"
+                report = json.loads((base / "report.json").read_bytes())
+                results = [json.loads(line) for line in (base / "predictions.jsonl").read_bytes().splitlines()]
+                if ([r["id"] for r in results] != [c.key for c in cases[split]]
+                        or report["total"] != len(results)
+                        or report["passed"] != sum(r["score"] for r in results)):
+                    raise ValueError(f"source scores mismatch: {base}")
+            current = []
+            if i > 1:
+                patch = Path("agent_output/model_patch.diff")
+                (target / patch).parent.mkdir()
+                shutil.copyfile(folder / patch, target / patch)
+                current.append(str(run / target.name / patch))
+            proposal = json.loads((folder / "proposal.json").read_bytes())
+            for data in (proposal, meta):
+                data.update(source_genid=meta.get("source_genid", meta["current_genid"]),
+                            current_genid=i, parent_genid=chain.head,
+                            prev_patch_files=list(patches), curr_patch_files=current)
+                data.pop("greedy", None)
+            patches.extend(current)
+            atomically_write(target / "proposal.json", encode(proposal))
+            atomically_write(target / "metadata.json", encode(meta))
+            consider_generation(chain, Path(tmp), i)
+            if chain.head != i:
+                raise ValueError(f"source lineage does not strictly improve at {folder}")
+            entries.append(encode({"current_genid": i, "archive": chain.lineage}) + b"\n")
+        for i in chain.lineage:
+            dest = run / f"gen_{i}"
+            if dest.exists():
+                # Recover only an identical partially published import.
+                if (dest / "metadata.json").read_bytes() != (Path(tmp) / dest.name / "metadata.json").read_bytes():
+                    raise ValueError(f"conflicting import: {dest}")
+            else:
+                (Path(tmp) / dest.name).rename(dest)
+        atomically_write(run / "archive.jsonl", b"".join(entries))
+    return chain.lineage.copy()
+
+
 def run_locked(opts, run, cases):
     baseline = base_sources()
     experiment = {"head": git("rev-parse", "HEAD").decode().strip(), "seed": opts.seed,
                   "max_generation": opts.max_generation, "parent_selection": opts.parent_selection,
                   "model": MODEL, "baseline": source_fingerprint(baseline),
                   "partitions": {key: case_fingerprint(value) for key, value in cases.items()}}
+    source = getattr(opts, "greedy_from", None)
+    if source:
+        source = Path(source).resolve()
+        experiment["greedy_from"] = str(source)
     archive_file = run / "archive.jsonl"
     archive = load_archive_data(archive_file)["archive"] if archive_file.exists() else []
     check_experiment_revision(run, experiment, archive)
     greedy = opts.parent_selection == "greedy"
     record = archive_attempt if greedy else update_and_save_archive
+    if source and not archive:
+        archive = import_lineage(run, source, experiment, cases)
     if not archive:
         run_generation(run, "initial", None, archive, baseline, cases, opts)
         record(run, archive, "initial")
     chain = None
     if greedy:
-        chain = GreedyChain(len(cases["gate"]))
+        chain = GreedyChain(len(cases["gate"]), one_based=bool(source))
         for node in archive:
             consider_generation(chain, run, node)
         save_chain(run, chain)
-    for node in range(len(archive), opts.max_generation + 1):
+    for node in range(len(archive) + int(bool(source)), opts.max_generation + 1):
         random.seed(f"{opts.seed}:{node}")
         parent = chain.head if chain else select_parent(
             archive, run, ["spreadsheetbench"], method=opts.parent_selection)
@@ -298,7 +379,7 @@ def run_locked(opts, run, cases):
             save_chain(run, chain)
     best = chain.head if chain else select_parent(archive, run, ["spreadsheetbench"], method="best")
     atomically_write(run / "best.json", encode({"genid": best}))
-    for node in dict.fromkeys(["initial", best]):
+    for node in dict.fromkeys([archive[0], best]):
         folder = run / f"gen_{node}"
         sources = read_snapshot(folder / "snapshot")
         metrics = evaluate(cases["sealed"], sources, folder / "spreadsheetbench_eval_test",
@@ -332,6 +413,9 @@ def resolve_snapshot(reference, run):
     if reference == "best":
         reference = str(json.loads((run / "best.json").read_bytes())["genid"])
     if reference in ("initial", "0", "gen_0"):
+        manifest = run / "experiment.json"
+        if manifest.exists() and json.loads(manifest.read_bytes()).get("greedy_from"):
+            return run / "gen_1/snapshot"
         return run / "gen_initial/snapshot"
     generation = reference.removeprefix("gen_")
     if not generation.isdecimal():

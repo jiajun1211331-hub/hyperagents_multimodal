@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 @dataclass
 class GreedyChain:
     total: int
+    one_based: bool = False
     passed: int | None = None
     lineage: list = field(default_factory=list)
     history: list = field(default_factory=list)
@@ -20,6 +21,8 @@ class GreedyChain:
         node = proposal["current_genid"]
         parent = self.head
         expected = len(self.history) if self.history else "initial"
+        if self.one_based:
+            expected = len(self.history) + 1
         if node != expected or proposal["parent_genid"] != parent:
             raise ValueError(f"unexpected greedy proposal {node} from {proposal['parent_genid']}")
         previous = self.passed

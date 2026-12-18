@@ -78,6 +78,31 @@ class TestGreedy(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "configuration"):
             e.run_locked(self.opts, self.root, self.cases)
 
+    def test_import_only_ancestors_and_continue(self):
+        e.run_locked(self.opts, self.root, self.cases)
+        source = self.root / "gen_5"
+        original = (source / "metadata.json").read_bytes()
+        dest = self.root / "branch"
+        dest.mkdir()
+        self.opts.greedy_from = str(source)
+        self.opts.max_generation = 5
+        self.parents.clear()
+        self.assertEqual(e.run_locked(self.opts, dest, self.cases), 3)
+        self.assertEqual(self.parents, [(4, b"# 5", b"# 1"), (5, b"# 5", b"# 1")])
+        self.assertEqual(e.resolve_snapshot("initial", dest), dest / "gen_1/snapshot")
+        self.assertEqual(json.loads((dest / "gen_3/metadata.json").read_bytes())["source_genid"], 5)
+        self.assertEqual(json.loads((dest / "lineage.json").read_bytes())["lineage"], [1, 2, 3])
+        self.assertFalse((dest / "gen_2/spreadsheetbench_eval_test").exists())
+        self.assertEqual(e.run_locked(self.opts, dest, self.cases), 3)
+        self.assertEqual(len(self.parents), 2)
+        self.assertEqual((source / "metadata.json").read_bytes(), original)
+        self.opts.greedy_from = str(self.root / "gen_6")
+        invalid = self.root / "bad"
+        invalid.mkdir()
+        with self.assertRaisesRegex(ValueError, "strictly improve"):
+            e.run_locked(self.opts, invalid, self.cases)
+        self.assertFalse((invalid / "archive.jsonl").exists())
+
     def test_tree_uses_original_selection(self):
         self.opts.parent_selection = "score_child_prop"
         self.opts.max_generation = 2

@@ -1152,12 +1152,16 @@ if __name__ == "__main__":
         action="store_true",
         help="Whether to allow the agent to edit the selection mechanism",
     )
+    parser.add_argument("--greedy_from", metavar="GEN_DIR",
+                        help="Import a SpreadsheetBench ancestry as greedy generations 1..N")
     parser.add_argument("--office_selection")
     parser.add_argument("--office_prepared")
     parser.add_argument("--office_smoke", type=int, choices=[1, 2, 3])
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
+    if args.greedy_from and args.parent_selection != "greedy":
+        parser.error("--greedy_from requires --parent_selection greedy")
     if args.parent_selection == "greedy" and args.domains != ["spreadsheetbench"]:
         parser.error("--parent_selection greedy requires --domains spreadsheetbench")
 

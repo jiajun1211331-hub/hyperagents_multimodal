@@ -116,3 +116,15 @@ and publishes completed checkpoints for the original driver to aggregate.
 assigning work with two waves of unstarted queries remaining to reduce overlap.
 If the driver reaches a slow case first, it keeps ownership and the helper
 discards its copy. A new run can simply use the full count with `--workers`.
+
+### Continue a selected greedy lineage
+
+In a fresh greedy run, add
+`--greedy_from /absolute/path/to/old-run/gen_5 --max_generation 10`.
+The driver follows parent IDs back to the seed and verifies input partitions,
+model, seed, snapshot hashes, train and Gate results, and strict Gate improvement.
+Only the selected ancestry is copied. In this mode, numbering starts at 1 and
+the maximum **includes** imported nodes. For example, initial → 1 → 5 becomes
+1 → 2 → 3. Attempts 4 through 10 are new. Resolve the original Task using
+`initial` as before. Each imported metadata record includes its source_genid.
+Keep the same arguments when resuming. The source run stays unchanged.
