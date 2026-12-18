@@ -47,3 +47,15 @@ Task ends adaptation early. There is no query-based selection. Each repeat start
 fresh, with its own adaptation and evaluation checkpoints. Reuse the same command
 to resume. Each arm writes config.json, trial directories and a running summary.json
 with mean accuracy and sample standard deviation. API calls can be nondeterministic.
+
+### Five-shot baseline
+
+Use `--arm A5 --support-csv /path/to/officeqa_pro.csv --repeats 1` with a separate
+output directory. The host verifies the CSV against the dataset manifest and
+prepends the first five support questions and reference answers to each of the
+128 query instructions. It passes no other CSV columns, support traces or task
+packages to the worker. A5 uses the unchanged initial Task and never invokes
+Meta. The prompt prefix is fingerprinted in the configuration and query cache.
+
+Run `python -m integrations.office.tests.test_five_shot` to check the two direct
+arms, support selection, prompt isolation and cache reuse without API calls.

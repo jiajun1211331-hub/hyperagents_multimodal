@@ -1,7 +1,11 @@
-"""Controlled OfficeQA transfer: initial Task vs frozen Meta adapting the same Task."""
+"""OfficeQA transfer with a direct, five-shot, or frozen-Meta-adapted Task."""
 
 import argparse
+import csv
+from dataclasses import replace
 import fcntl
+import hashlib
+import io
 import json
 from pathlib import Path
 import statistics
@@ -27,6 +31,35 @@ def partition(tasks):
     if len({(c.path / "instruction.md").read_text().strip() for c in ordered}) != 133:
         raise ValueError("duplicate OfficeQA instruction")
     return ordered[:5], ordered[5:]
+
+
+def five_shot_prefix(tasks, source, support):
+    """Select only the five manifest support Q/A pairs on the trusted host."""
+    manifest = json.loads((tasks / "officeqa-manifest.json").read_bytes())
+    expected = [r["uid"] for r in manifest["tasks"][:5]]
+    if len(set(expected)) != 5 or [case.key for case in support] != expected:
+        raise ValueError("unexpected support split")
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != manifest["csv_sha256"]:
+        raise ValueError("support CSV does not match the prepared OfficeQA dataset")
+    pairs = {}
+    for row in csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline="")):
+        key = row["uid"]
+        if key not in expected:
+            continue
+        if key in pairs or not row["question"].strip() or not row["answer"].strip():
+            raise ValueError(f"invalid support example: {key}")
+        pairs[key] = row["question"].strip(), row["answer"].strip()
+    if set(pairs) != set(expected):
+        raise ValueError("missing support examples")
+    parts = ["Here are five example questions and their answers."]
+    for i, case in enumerate(support, 1):
+        question, answer = pairs[case.key]
+        if not (case.path / "instruction.md").read_text().strip().startswith(question):
+            raise ValueError(f"support question mismatch: {case.key}")
+        parts.append(f"Example {i}: {question}\n<FINAL_ANSWER>{answer}</FINAL_ANSWER>")
+    parts.append("Now answer only the following question:")
+    return "\n\n".join(parts) + "\n\n"
 
 
 def evidence(support, folder):
@@ -121,6 +154,11 @@ def run(opts):
                   support=[c.key for c in support], query=[c.key for c in query],
                   dataset=case_fingerprint(support + query), workers=opts.workers,
                   max_rounds=opts.rounds if meta else 0, repeats=opts.repeats)
+    if opts.arm == "A5":
+        prefix = five_shot_prefix(opts.tasks, opts.support_csv, support)
+        config["demonstrations"] = dict(count=len(support), format="question_gold_answer",
+                                        sha256=hashlib.sha256(prefix.encode()).hexdigest())
+        query = [replace(case, instruction_prefix=prefix) for case in query]
     stamp = opts.output / "config.json"
     if stamp.exists() and json.loads(stamp.read_bytes()) != config:
         raise ValueError("configuration changed, choose a new output directory")
@@ -147,7 +185,8 @@ def run(opts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arm", choices=["A", "C"], required=True)
+    parser.add_argument("--arm", choices=["A", "A5", "C"], required=True)
+    parser.add_argument("--support-csv", type=Path, help="Pinned OfficeQA CSV for A5 only")
     for name in ("tasks", "run", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--meta", default="gen_5")
@@ -155,6 +194,8 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=3)
     opts = parser.parse_args()
+    if (opts.arm == "A5") != (opts.support_csv is not None):
+        parser.error("--support-csv is required for A5 and disallowed for other arms")
     if min(opts.repeats, opts.workers) < 1:
         parser.error("workers and repeats must be positive")
     opts.output.mkdir(parents=True, exist_ok=True)

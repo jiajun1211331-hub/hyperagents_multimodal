@@ -20,6 +20,7 @@ class Case:
     domain: str
     image: str
     timeout: int
+    instruction_prefix: str = ""
 
 
 def spreadsheet_cases(selection, tasks):
@@ -84,7 +85,7 @@ def score_case(case, candidate, output, identity):
         return result
 
     instruction = (case.path / "instruction.md").read_text().strip()
-    inputs = {"domain": case.domain, "instruction": instruction}
+    inputs = {"domain": case.domain, "instruction": case.instruction_prefix + instruction}
     files = dict(candidate)
     if case.domain == "spreadsheetbench":
         files["/app/input.xlsx"] = (case.path / "environment/input.xlsx").read_bytes()
@@ -133,6 +134,8 @@ def case_fingerprint(cases):
     digest = hashlib.sha256()
     for case in cases:
         digest.update(encode([case.domain, case.key, case.image]))
+        if case.instruction_prefix:
+            digest.update(hashlib.sha256(case.instruction_prefix.encode()).digest())
         for entry in [case.path / "instruction.md", case.path / "task.toml",
                       *sorted((case.path / "tests").glob("*")),
                       case.path / "environment/input.xlsx"]:
