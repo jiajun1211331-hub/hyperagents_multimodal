@@ -59,3 +59,21 @@ Meta. The prompt prefix is fingerprinted in the configuration and query cache.
 
 Run `python -m integrations.office.tests.test_five_shot` to check the two direct
 arms, support selection, prompt isolation and cache reuse without API calls.
+
+For an already running single-trial A5 evaluation, keep the original checkout
+and `--workers` value pinned. After the first checkpoint, copy
+`integrations/office/assist_transfer.py` into the job directory. From the
+original checkout, with the same host environment, use
+
+```bash
+PYTHONPATH="$PWD" python -u "$WORK_DIR/assist_transfer.py" \
+  --output "$WORK_DIR/transfer" --run "$RUN" --tasks "$TASKS" \
+  --support-csv "$CSV" --extra-workers 4
+```
+
+The helper checks the actual trial identity, works from the end of the list,
+and publishes completed checkpoints for the original driver to aggregate.
+`transfer/assist.json` records extra capacity separately. The helper stops
+assigning work with two waves of unstarted queries remaining to reduce overlap.
+If the driver reaches a slow case first, it keeps ownership and the helper
+discards its copy. A new run can simply use the full count with `--workers`.
