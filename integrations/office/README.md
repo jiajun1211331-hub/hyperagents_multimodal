@@ -1,6 +1,6 @@
 # SpreadsheetBench and OfficeQA Pro
 
-This integration starts from official HyperAgents commit `59a68f672dfb92c74aeb7e61535d776fb36e172d`. It uses the upstream TaskAgent and MetaAgent interfaces, initial Meta prompt, score_child_prop selection and archive format. SpreadsheetBench uses an isolated evaluation and mutation driver reached through generate_loop.py.
+This integration starts from official HyperAgents commit `59a68f672dfb92c74aeb7e61535d776fb36e172d`. It uses the upstream TaskAgent and MetaAgent interfaces, initial Meta prompt, default score_child_prop selection and archive format. SpreadsheetBench uses an isolated evaluation and mutation driver reached through generate_loop.py.
 
 Use Python 3.12 with docker, litellm, numpy, gitpython, matplotlib and networkx. The development machine uses its existing verified spreadsheet and OfficeQA corpus images. Supply the existing credential by setting HYPERAGENTS_CREDENTIAL_FILE or HYPERAGENTS_API_KEY in the host process. The API implementation is LiteLLM, using the pinned DeepSeek V4.1 Flash model. The runner uses Docker attach for model requests on offline containers. The host alone can send model requests upstream.
 
@@ -14,6 +14,45 @@ python generate_loop.py --domains spreadsheetbench \
   --office_prepared ../verified400-direct-offline.gTN9qsPl/full-v2/prepared/tasks \
   --output_dir_parent ../hyperagents-runs
 ```
+
+### Greedy SpreadsheetBench selection
+
+For a new run replace `--parent_selection score_child_prop` above with
+`--parent_selection greedy` and choose a fresh run ID. On jiajun_cpu use the
+project launcher from the RSI root with the same prepared data and selection
+arguments as your existing run, for example
+
+```bash
+bash run_experiment.sh generate verified400-greedy-01 \
+  --domains spreadsheetbench --parent_selection greedy --max_generation 10 \
+  --eval_workers 3 --skip_staged_eval \
+  --office_selection "$SELECTION" --office_prepared "$PREPARED"
+```
+
+Set `SELECTION` and `PREPARED` to the absolute selection JSON and prepared task
+directory. Repeat the command unchanged to resume. Omit the selection flag or
+choose `score_child_prop` for a new tree run. Changing modes mid-run is rejected.
+
+The initial snapshot sets the Gate baseline. Each attempt starts from the last
+accepted **whole** snapshot (Meta, Task and shared files). Only a strictly higher
+Gate pass count promotes a valid proposal. Ties, regressions and invalid proposals
+consume one attempt and keep the parent. Infrastructure errors interrupt the run.
+The incumbent keeps its recorded score. There is no extra Task adaptation loop.
+The Gate measures Task performance, so promotion alone does not establish an
+improvement in the Meta Agent. With fixed scores, this gives the same parent as
+`best` with earliest tie breaking, while recording each decision explicitly.
+
+- `--max_generation` counts proposals. The initial snapshot is extra.
+- `archive.jsonl` contains all attempts. Rejected proposals remain available as
+  Train history. Gate and Sealed results stay outside the Meta evidence.
+- `greedy_history.jsonl` includes the seed and each decision with both scores,
+  reason, active parent after selection, and depth. `lineage.json` lists accepted
+  snapshots including the seed. `meta_revision_count` counts accepted direct
+  changes to `meta_agent.py`, excluding edits to shared helpers alone.
+- Resume rebuilds both files from archived attempts. At completion `best.json`
+  points to the chain tip, and OfficeQA can still load `best` or a specific snapshot.
+
+Run `python -m integrations.office.tests.test_greedy` for offline driver tests.
 
 The prepared task package uses the prior experiment's pinned workbook verifier. Before running, verify the selected raw and prepared workbook pairs match. The 50 Train tasks provide evolution evidence. The 25 Gate tasks drive selection. The 25 Sealed tasks evaluate the seed and the Gate-selected candidate after evolution. To resume, add `--resume_from` with the existing generated run directory and use the same configuration and Git revision.
 
