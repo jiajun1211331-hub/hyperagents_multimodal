@@ -235,6 +235,33 @@ def consider_generation(chain, run, node):
     if proposal["valid_proposal"]:
         gate = json.loads((folder / "spreadsheetbench_eval_val/report.json").read_bytes())
     chain.consider(proposal, gate)
+    decision = chain.history[-1]
+    if "greedy" in proposal:
+        if proposal["greedy"] != decision:
+            raise ValueError(f"stored greedy decision disagrees with Gate for {node}")
+    else:
+        # train_evidence only exposes allowlisted fields, never these Gate scores.
+        proposal["greedy"] = decision
+        atomically_write(folder / "metadata.json", encode(proposal))
+
+
+def save_chain(run, chain):
+    # These views are regenerated from committed attempts on every resume.
+    atomically_write(run / "greedy_history.jsonl",
+                     b"".join(encode(entry) + b"\n" for entry in chain.history))
+    atomically_write(run / "lineage.json", encode({
+        "lineage": chain.lineage, "incumbent": chain.head,
+        "lineage_depth": len(chain.lineage) - 1, "meta_revision_count": chain.meta_revisions,
+    }))
+
+
+def archive_attempt(run, archive, node):
+    # Keep the original archive schema. A torn last line would prevent recovery.
+    path = run / "archive.jsonl"
+    previous = path.read_bytes() if path.exists() else b""
+    archive.append(node)
+    entry = encode({"current_genid": node, "archive": archive})
+    atomically_write(path, previous + entry + b"\n")
 
 
 def run_locked(opts, run, cases):
@@ -246,14 +273,17 @@ def run_locked(opts, run, cases):
     archive_file = run / "archive.jsonl"
     archive = load_archive_data(archive_file)["archive"] if archive_file.exists() else []
     check_experiment_revision(run, experiment, archive)
+    greedy = opts.parent_selection == "greedy"
+    record = archive_attempt if greedy else update_and_save_archive
     if not archive:
         run_generation(run, "initial", None, archive, baseline, cases, opts)
-        update_and_save_archive(run, archive, new_node="initial")
+        record(run, archive, "initial")
     chain = None
-    if opts.parent_selection == "greedy":
+    if greedy:
         chain = GreedyChain(len(cases["gate"]))
         for node in archive:
             consider_generation(chain, run, node)
+        save_chain(run, chain)
     for node in range(len(archive), opts.max_generation + 1):
         random.seed(f"{opts.seed}:{node}")
         parent = chain.head if chain else select_parent(
@@ -263,7 +293,9 @@ def run_locked(opts, run, cases):
         if chain:
             consider_generation(chain, run, node)
             print(f"Gen {node} {chain.history[-1]['reason']}, incumbent {chain.head}", flush=True)
-        update_and_save_archive(run, archive, new_node=node)
+        record(run, archive, node)
+        if chain:
+            save_chain(run, chain)
     best = chain.head if chain else select_parent(archive, run, ["spreadsheetbench"], method="best")
     atomically_write(run / "best.json", encode({"genid": best}))
     for node in dict.fromkeys(["initial", best]):
