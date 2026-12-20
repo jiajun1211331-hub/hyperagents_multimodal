@@ -48,6 +48,8 @@ EDIT_RUNTIME = (
 )
 EDIT_BUDGET = "\n\n[Runtime] Remaining tool calls in this editing session: {remaining}."
 PHASES = {
+    # Keep the upstream Meta instruction intact. This is a whole-agent edit.
+    "meta_tree": "Previous training evaluations are available in /work/evidence.",
     "meta_propose": (
         "Improve the Meta Agent itself. Only edit meta_agent.py or Python helpers under meta_utils/ "
         "in /work/repo. The Task Agent and runtime must stay unchanged. Consult /work/evidence/index.json "

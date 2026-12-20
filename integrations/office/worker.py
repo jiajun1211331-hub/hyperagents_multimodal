@@ -12,7 +12,7 @@ RESULT = Path("/work/result.json")
 MODEL = "openai/" + os.environ.get("HYPERAGENTS_WORKER_MODEL", "deepseek-v4.1-flash")
 protocol = sys.stdout
 protocol_input = sys.stdin
-BOUNDED = {"meta_propose", "meta_adapt", "meta_transfer", "task_v2"}
+BOUNDED = {"meta_propose", "meta_adapt", "meta_transfer", "task_v2", "meta_tree"}
 MAX_TURN = 24000
 MAX_HISTORY = 180000
 truncations = []
@@ -100,7 +100,7 @@ def main():
     llm.get_response_from_llm = complete
 
     from agent import llm_withtools
-    if mode in BOUNDED:
+    if mode in BOUNDED and hasattr(llm_withtools, "deepseek_tool_uses") and hasattr(llm_withtools, "should_retry_tool_use"):
         install_dsml_compat(llm_withtools)
     llm_withtools.get_response_from_llm = complete
     original_chat = llm_withtools.chat_with_agent
@@ -120,7 +120,7 @@ def main():
         )
 
     llm_withtools.chat_with_agent = offline_chat
-    if mode in ("meta", "adapt", "transfer", "meta_propose", "meta_adapt", "meta_transfer"):
+    if mode in ("meta", "adapt", "transfer", "meta_propose", "meta_adapt", "meta_transfer", "meta_tree"):
         os.chdir(REPO)
         initialize_repo()
         executed = {}

@@ -141,6 +141,7 @@ def train_evidence(run, archive, parent):
 
 
 def run_generation(run, node, parent, archive, baseline, cases, opts):
+    tree = getattr(opts, "office_tree_v2", False)
     folder = run / f"gen_{node}"
     folder.mkdir(parents=True, exist_ok=True)
     snapshot = folder / "snapshot"
@@ -162,22 +163,47 @@ def run_generation(run, node, parent, archive, baseline, cases, opts):
             parent_folder = run / f"gen_{parent}"
             before = read_snapshot(parent_folder / "snapshot")
             parent_meta = json.loads((parent_folder / "metadata.json").read_bytes())
+            if tree and source_fingerprint(before) != parent_meta["snapshot_sha256"]:
+                raise ValueError("tree parent snapshot changed")
             proposal["prev_patch_files"] = parent_meta["prev_patch_files"] + parent_meta["curr_patch_files"]
+            if tree:
+                proposal["parent_agent_success"] = False
+
+            def collect(container):
+                # A successful Meta execution can still produce a bad or empty patch.
+                if tree:
+                    proposal["parent_agent_success"] = True
+                    trace = get_files(container, "/work/trace.txt", missing=True)
+                    if "trace.txt" in trace:
+                        atomically_write(folder / "meta_trace.txt", trace["trace.txt"])
+                return validated_sources(container)
+
             try:
                 _, usage, sources = run_worker(
-                    SPREADSHEET_IMAGE, "meta", {**before, **train_evidence(run, archive, parent)},
-                    timeout=3600, iterations=opts.max_generation - int(node), collect=validated_sources,
+                    SPREADSHEET_IMAGE, "meta_tree" if tree else "meta",
+                    {**before, **train_evidence(run, archive, parent)},
+                    timeout=3600, iterations=opts.max_generation - int(node), collect=collect,
                 )
+                if tree:
+                    proposal["parent_agent_success"] = True
                 proposal["mutation_usage"] = usage
                 if not sources:
                     raise CandidateError("empty repository")
                 patch, changed = candidate_patch(before, sources)
                 patchfile.parent.mkdir(exist_ok=True)
                 atomically_write(patchfile, patch)
+                if tree and not patch:
+                    raise CandidateError("empty patch")
                 proposal.update(curr_patch_files=[str(patchfile)], changed=changed)
-                run_worker(SPREADSHEET_IMAGE, "validate", sources, timeout=60, collect=lambda _: None)
+                run_worker(SPREADSHEET_IMAGE, "validate_v2" if tree else "validate",
+                           sources, timeout=60, collect=lambda _: None)
             except CandidateError as exc:
+                if tree and not proposal["parent_agent_success"]:
+                    proposal["mutation_usage"] = getattr(exc, "usage", [])
                 proposal.update(valid_proposal=False, candidate_error=str(exc))
+                if tree:
+                    print(f"Gen {node}: invalid proposal, parent_agent_success={proposal['parent_agent_success']}",
+                          flush=True)
                 sources = None
         if sources is not None:
             write_snapshot(snapshot, sources)
@@ -187,8 +213,13 @@ def run_generation(run, node, parent, archive, baseline, cases, opts):
     report = dict(proposal)
     if sources is not None:
         for partition, label in (("train", ""), ("gate", "_val")):
-            metrics = evaluate(cases[partition], sources, folder / f"spreadsheetbench_eval{label}",
-                               opts.eval_workers, proposal["snapshot_sha256"])
+            target = folder / f"spreadsheetbench_eval{label}"
+            if tree:
+                from .tree_v2 import evaluate_split
+
+                metrics = evaluate_split(opts, run, cases[partition], sources, target, proposal["snapshot_sha256"])
+            else:
+                metrics = evaluate(cases[partition], sources, target, opts.eval_workers, proposal["snapshot_sha256"])
             print(f"Gen {node} {partition}: {metrics['passed']}/{metrics['total']}", flush=True)
     report.update(run_eval=sources is not None, run_full_eval=sources is not None, valid_parent=sources is not None)
     atomically_write(folder / "metadata.json", encode(report))
@@ -397,7 +428,12 @@ def evolve(opts):
     if not opts.resume_from and not opts.run_id:
         raise ValueError("provide a unique --run_id")
     run = Path(opts.resume_from or (Path(opts.output_dir_parent) / f"generate_{opts.run_id}")).resolve()
-    if opts.parent_selection == "meta_greedy":
+    tree = getattr(opts, "office_tree_v2", False)
+    if tree:
+        from .tree_v2 import tree_cases, run_tree
+
+        cases = tree_cases(opts, run)
+    elif opts.parent_selection == "meta_greedy":
         from .verified400_v2 import check_options, verified_cases
 
         check_options(opts, run)
@@ -409,6 +445,8 @@ def evolve(opts):
         cases = {key: entries[:opts.office_smoke] for key, entries in cases.items()}
     with (run / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if tree:
+            return run_tree(opts, run, cases)
         if opts.parent_selection == "meta_greedy":
             from .meta_greedy import run_meta_greedy
 

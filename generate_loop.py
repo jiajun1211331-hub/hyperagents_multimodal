@@ -1156,12 +1156,20 @@ if __name__ == "__main__":
                         help="Import a SpreadsheetBench ancestry as greedy generations 1..N")
     parser.add_argument("--office_selection")
     parser.add_argument("--office_prepared")
+    parser.add_argument("--office_tree_v2", action="store_true",
+                        help="Verified400 v2: full joint tree search on Train and Val, no Test")
+    parser.add_argument("--office_tree_check", action="store_true",
+                        help="Isolated joint-tree regression using only the first nine training cases")
     parser.add_argument("--office_auto_reduce_workers", action="store_true",
-                        help="meta_greedy: reduce 8 to 4 on model throttling or task timeouts")
+                        help="v2: reduce 8 to 4 on model throttling or task timeouts")
     parser.add_argument("--office_smoke", type=int, choices=[1, 2, 3])
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
+    if args.office_tree_v2 and args.domains != ["spreadsheetbench"]:
+        parser.error("--office_tree_v2 requires --domains spreadsheetbench")
+    if args.office_tree_check and not args.office_tree_v2:
+        parser.error("--office_tree_check requires --office_tree_v2")
     if args.greedy_from and args.parent_selection != "greedy":
         parser.error("--greedy_from requires --parent_selection greedy")
     if args.parent_selection in ("greedy", "meta_greedy") and args.domains != ["spreadsheetbench"]:

@@ -144,3 +144,36 @@ the maximum **includes** imported nodes. For example, initial → 1 → 5 become
 1 → 2 → 3. Attempts 4 through 10 are new. Resolve the original Task using
 `initial` as before. Each imported metadata record includes its source_genid.
 Keep the same arguments when resuming. The source run stays unchanged.
+
+## Verified400 v2 joint search without Test
+
+Use the official `score_child_prop` selector with a fresh archive. The initial
+Task is evaluated directly. Each of 50 subsequent proposals starts from the
+selected parent's whole Agent repository. The parent Meta can change Task,
+Meta and shared tools together. There is no frozen-Task adaptation phase.
+The editor sees Train history only. Val drives parent selection. Empty patches
+skip evaluation and still count as attempts. If the parent Meta fails to run,
+the parent is marked invalid, with the upstream exception for the initial node.
+
+Run from the shared RSI directory on jiajun_cpu. Set the Tencent credential
+file path in the host environment as described in the v2 runbook. Each job
+needs its own prepared inputs, runtime and log directories. Use an independent
+name and add `--office_tree_check` with `--max_generation 1` for the live
+regression. That check uses Train 1–8 and substitutes Train 9 for validation.
+
+```bash
+export HYPERAGENTS_MODEL_PROVIDER=tencent HYPERAGENTS_LOG_USAGE=1
+NAME=verified400-quota-v2-hyperagents-tree50-r1
+JOB="$PWD/HyperAgents/outputs/work_dirs/$NAME"
+export PYTHONPATH="$PWD/HyperAgents:$JOB/runtime"
+bash run_experiment.sh generate "$NAME" --domains spreadsheetbench \
+  --parent_selection score_child_prop --office_tree_v2 --max_generation 50 \
+  --eval_workers 8 --office_auto_reduce_workers --skip_staged_eval --seed 0 \
+  --office_selection "$PWD/HyperAgents/integrations/office/splits/verified400-quota-v2/selection.json" \
+  --office_prepared "$JOB/inputs/tasks"
+```
+
+Use the same command on resume. The recorded fallback to four workers persists.
+Completed task and verifier receipts are reused within this run. The driver
+only dispatches Train and Val, records the Val winner and exits. Test and
+OfficeQA require separate future decisions.
