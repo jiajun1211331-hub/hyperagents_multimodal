@@ -1156,6 +1156,8 @@ if __name__ == "__main__":
                         help="Import a SpreadsheetBench ancestry as greedy generations 1..N")
     parser.add_argument("--office_selection")
     parser.add_argument("--office_prepared")
+    parser.add_argument("--office_auto_reduce_workers", action="store_true",
+                        help="meta_greedy: reduce 8 to 4 on model throttling or task timeouts")
     parser.add_argument("--office_smoke", type=int, choices=[1, 2, 3])
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()

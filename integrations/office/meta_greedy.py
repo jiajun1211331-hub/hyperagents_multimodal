@@ -13,7 +13,9 @@ from .meta_evaluation import (
     EVIDENCE, adapt_initial, evaluation_dir, fixed_evidence, measure, train_files, train_result,
 )
 from .meta_mutation import implementation, propose
-from .sandbox import API_BASE, EDIT_BUDGET, MAX_CALLS, MODEL, OFFLINE, PHASES, WORKER, CandidateError, encode
+from .sandbox import (
+    API_BASE, EDIT_BUDGET, MAX_CALLS, MODEL, OFFLINE, PHASES, WORKER, CandidateError, InfrastructureError, encode,
+)
 from .verified400_v2 import BASE_SHA, PACKAGE_SHA, PROTOCOL, SELECTION_SHA, image_id
 
 
@@ -107,6 +109,33 @@ def record_workers(run, config, requested):
         atomically_write(limit, encode(state))
 
 
+def measure_stage(opts, run, experiment_id, cases, task, role):
+    """Retry interrupted work from receipts. Keep completed candidate failures scored."""
+    def reduce(reason):
+        record_workers(run, read(run / "experiment.json"), 4)
+        opts.eval_workers = 4
+        print(f"Reducing evaluation workers from 8 to 4: {reason}", flush=True)
+
+    folder = evaluation_dir(run, source_fingerprint(task), role)
+    adaptive = (getattr(opts, "office_auto_reduce_workers", False) and opts.eval_workers == 8
+                and not (folder / "report.json").exists())
+    try:
+        report = measure(run, experiment_id, cases, task, role, opts.eval_workers)
+    except InfrastructureError as exc:
+        message = str(exc)
+        if not (adaptive and message.startswith("model request failed") and
+                any(x in message for x in ("429", "RateLimit", "Timeout", "502", "503", "504"))):
+            raise
+        reduce("model request interrupted")
+        return measure(run, experiment_id, cases, task, role, opts.eval_workers)
+    if adaptive and report["candidate_errors"] and any(
+        "timed out" in (read(folder / "tasks" / c.key / "result.json")["candidate_error"] or "")
+        for c in cases[role]
+    ):
+        reduce("task timeout in completed batch")
+    return report
+
+
 def attempt(opts, run, experiment_id, cases, initial, evidence, archive, parent, node, seen):
     folder = run / f"gen_{node}"
     folder.mkdir(exist_ok=True)
@@ -134,7 +163,7 @@ def attempt(opts, run, experiment_id, cases, initial, evidence, archive, parent,
         record.update(task_sha256=source_fingerprint(task), adaptation=details)
 
         for role in ("train", "gate"):
-            report = measure(run, experiment_id, cases, task, role, opts.eval_workers)
+            report = measure_stage(opts, run, experiment_id, cases, task, role)
             record[role] = report
             print(f"Meta {node} {role}: {report['passed']}/{report['total']}", flush=True)
             if report["candidate_errors"] == report["total"]:
@@ -189,6 +218,6 @@ def run_meta_greedy(opts, run, cases):
     sealed = {}
     for node in dict.fromkeys(["initial", chain.head]):
         task = read_snapshot(run / f"gen_{node}/adapted")
-        sealed[str(node)] = measure(run, experiment_id, cases, task, "sealed", opts.eval_workers)
+        sealed[str(node)] = measure_stage(opts, run, experiment_id, cases, task, "sealed")
     confirm(run / "complete.json", dict(archive=archive, best=chain.head, sealed=sealed))
     return chain.head

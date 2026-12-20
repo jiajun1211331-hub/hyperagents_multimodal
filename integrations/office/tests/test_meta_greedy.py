@@ -297,6 +297,37 @@ class TestMetaGreedy(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "snapshot changed"):
             experiment.resolve_snapshot("best", self.run)
 
+    def test_automatic_reduction_reuses_partial_results_and_keeps_timeouts(self):
+        self.opts.office_auto_reduce_workers = True
+        key = meta_greedy.experiment_key(self.opts, self.run, self.cases, self.initial)
+        interrupted = False
+
+        def flaky(image, mode, files, **kwargs):
+            nonlocal interrupted
+            if not interrupted and files["/app/input.xlsx"] == b"train-17":
+                interrupted = True
+                raise InfrastructureError("model request failed (RateLimitError, 429)")
+            return self.worker(image, mode, files, **kwargs)
+
+        def score(role):
+            return meta_greedy.measure_stage(self.opts, self.run, key, self.cases, self.initial, role)
+
+        with patch.object(benchmarks, "run_worker", flaky):
+            self.assertEqual(score("train")["total"], 50)
+        self.assertEqual(self.opts.eval_workers, 4)
+        self.assertEqual(len(self.answers), 50)
+        self.assertEqual(len(set(self.answers)), 50)
+        self.opts.eval_workers = 8
+        meta_greedy.experiment_key(self.opts, self.run, self.cases, self.initial)
+        with patch.object(meta_greedy, "measure", side_effect=InfrastructureError("verifier failed")):
+            with self.assertRaisesRegex(InfrastructureError, "verifier"):
+                score("gate")
+        self.assertEqual(self.opts.eval_workers, 8)
+        with patch.object(benchmarks, "run_worker", side_effect=CandidateError("candidate timed out")):
+            self.assertEqual(score("gate")["candidate_errors"], 25)
+        self.assertEqual(self.opts.eval_workers, 4)
+        self.assertEqual(read(self.run / "worker-limit.json")["history"], [8, 4, 8, 4])
+
     def test_recover_m0_keeps_all_evidence_and_all_twenty_attempts(self):
         self.opts.eval_workers = 4
         with patch.object(meta_greedy, "adapt_initial", side_effect=CandidateError("out-of-scope")):
