@@ -1070,8 +1070,8 @@ if __name__ == "__main__":
         "--parent_selection",
         type=str,
         default="score_child_prop",
-        choices=["random", "latest", "best", "score_prop", "score_child_prop", "greedy"],
-        help="Parent selection method (greedy: SpreadsheetBench only, strict Gate improvement)",
+        choices=["random", "latest", "best", "score_prop", "score_child_prop", "greedy", "meta_greedy"],
+        help="SpreadsheetBench supports greedy (whole agent) and meta_greedy (Verified400 v2, Meta only)",
     )
     parser.add_argument(
         "--resume_from",
@@ -1162,8 +1162,8 @@ if __name__ == "__main__":
 
     if args.greedy_from and args.parent_selection != "greedy":
         parser.error("--greedy_from requires --parent_selection greedy")
-    if args.parent_selection == "greedy" and args.domains != ["spreadsheetbench"]:
-        parser.error("--parent_selection greedy requires --domains spreadsheetbench")
+    if args.parent_selection in ("greedy", "meta_greedy") and args.domains != ["spreadsheetbench"]:
+        parser.error(f"--parent_selection {args.parent_selection} requires --domains spreadsheetbench")
 
     if "spreadsheetbench" in args.domains:
         if args.domains != ["spreadsheetbench"]:

@@ -397,12 +397,22 @@ def evolve(opts):
     if not opts.resume_from and not opts.run_id:
         raise ValueError("provide a unique --run_id")
     run = Path(opts.resume_from or (Path(opts.output_dir_parent) / f"generate_{opts.run_id}")).resolve()
+    if opts.parent_selection == "meta_greedy":
+        from .verified400_v2 import check_options, verified_cases
+
+        check_options(opts, run)
+        cases = verified_cases(Path(opts.office_selection), Path(opts.office_prepared))
+    else:
+        cases = spreadsheet_cases(Path(opts.office_selection), Path(opts.office_prepared))
     run.mkdir(parents=True, exist_ok=True)
-    cases = spreadsheet_cases(Path(opts.office_selection), Path(opts.office_prepared))
     if opts.office_smoke:
         cases = {key: entries[:opts.office_smoke] for key, entries in cases.items()}
     with (run / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if opts.parent_selection == "meta_greedy":
+            from .meta_greedy import run_meta_greedy
+
+            return run_meta_greedy(opts, run, cases)
         return run_locked(opts, run, cases)
 
 
