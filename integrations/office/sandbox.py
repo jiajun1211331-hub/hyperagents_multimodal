@@ -129,8 +129,12 @@ def put_files(container, files, *, mode=None):
 
                 allowed = meta_path if mode == "meta_propose" else task_path
                 writable = {p for p in files if p.startswith(REPO) and allowed(p.removeprefix(REPO))}
-                writable_dirs = {d.as_posix() for p in writable for d in Path(p).parents
-                                 if d.as_posix().startswith(REPO)}
+                # Keep agent/ itself root-owned. A writable parent would allow
+                # sed -i or os.replace to replace even a read-only runtime file.
+                prefixes = ("meta_utils",) if mode == "meta_propose" else ("task_utils", "agent/tools")
+                writable_dirs = {d for p in writable for d in Path(p).parents
+                                 if any(d == Path(REPO) / prefix or Path(REPO) / prefix in d.parents
+                                        for prefix in prefixes)}
                 # Sticky roots permit Git and atomic saves without allowing a
                 # rename/unlink of root-owned files or the frozen source tree.
                 directories = {"/work", "/work/repo"}
@@ -140,7 +144,7 @@ def put_files(container, files, *, mode=None):
                     item = tarfile.TarInfo(path.lstrip("/"))
                     item.type = tarfile.DIRTYPE
                     item.mode = 0o1777 if path in ("/work", "/work/repo") else 0o755
-                    if path in writable_dirs:
+                    if Path(path) in writable_dirs:
                         item.uid = item.gid = EDITOR_UID
                     archive.addfile(item)
             for path, data in files.items():
