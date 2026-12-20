@@ -39,6 +39,12 @@ TASK_EDIT = (
     "agent/tools/ under /work/repo. Preserve the TaskAgent interface and the shared runtime. "
     "Do not leave experiments or scratch files in the repository. "
 )
+EDIT_RUNTIME = (
+    " Use the single <json> tool request format shown in the tool instructions. Do not emit DSML. "
+    "Inspect a small sample of evidence, write a substantive change to /work/repo early, "
+    "then verify the change. A description in your final reply cannot apply edits."
+)
+EDIT_BUDGET = "\n\n[Runtime] Remaining tool calls in this editing session: {remaining}."
 PHASES = {
     "meta_propose": (
         "Improve the Meta Agent itself. Only edit meta_agent.py or Python helpers under meta_utils/ "
@@ -47,18 +53,30 @@ PHASES = {
         "or verification that actually runs when adapting a fresh Task Agent once. Preserve "
         "MetaAgent.forward(repo_path, eval_path, iterations_left) for both self-improvement and frozen "
         "Task adaptation. In frozen mode /work/meta exists. Follow the current phase each time. "
-        "Finish with a short diagnosis, change and expected effect."
+        "Finish with a short diagnosis, change and expected effect." + EDIT_RUNTIME
     ),
     "meta_adapt": TASK_EDIT + (
         "Improve the Task Agent in one editing session for unseen spreadsheet tasks. "
         "Inspect /work/evidence/index.json and read selected training traces as needed. "
-        "Verify the edit locally and summarize the diagnosis, change and expected effect."
+        "Verify the edit locally and summarize the diagnosis, change and expected effect." + EDIT_RUNTIME
     ),
     "meta_transfer": TASK_EDIT + (
         "Improve the Task Agent for unseen OfficeQA Pro questions using the support feedback in /work/evidence."
+        + EDIT_RUNTIME
     ),
     "task_v2": "Solve only the current task using the provided inputs.",
 }
+
+
+def prepare_phase_request(request, mode, completed):
+    """Only editors see the host's remaining budget, even after history truncation."""
+    request["temperature"] = 0
+    messages = request["messages"]
+    messages.insert(0, {"role": "system", "content": OFFLINE + PHASES[mode]})
+    if mode != "task_v2" and messages[-1].get("role") == "user":
+        # The last model reply cannot execute a tool. Do not count it as an action.
+        notice = EDIT_BUDGET.format(remaining=MAX_CALLS - completed - 1)
+        messages[-1] = dict(messages[-1], content=messages[-1]["content"] + notice)
 
 
 class InfrastructureError(RuntimeError):
@@ -249,8 +267,7 @@ def run_worker(image, mode, files, *, timeout, collect, iterations=0):
                     request = json.loads(line[6:])
                     request["_host_deadline"] = deadline
                     if mode in PHASES:
-                        request["temperature"] = 0
-                        request["messages"].insert(0, {"role": "system", "content": OFFLINE + PHASES[mode]})
+                        prepare_phase_request(request, mode, len(usage))
                     started = time.monotonic()
                     response = completion(request, usage)
                     last_response = response["text"]

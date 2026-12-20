@@ -13,7 +13,7 @@ from .meta_evaluation import (
     EVIDENCE, adapt_initial, evaluation_dir, fixed_evidence, measure, train_files, train_result,
 )
 from .meta_mutation import implementation, propose
-from .sandbox import API_BASE, MAX_CALLS, MODEL, OFFLINE, PHASES, WORKER, CandidateError, encode
+from .sandbox import API_BASE, EDIT_BUDGET, MAX_CALLS, MODEL, OFFLINE, PHASES, WORKER, CandidateError, encode
 from .verified400_v2 import BASE_SHA, PACKAGE_SHA, PROTOCOL, SELECTION_SHA, image_id
 
 
@@ -78,7 +78,7 @@ def experiment_key(opts, run, cases, initial):
                   runner_sha256=source_fingerprint({p.name: p.read_bytes() for p in runner}),
                   selection=SELECTION_SHA, package=PACKAGE_SHA, image_id=image_id(), api_base=API_BASE, model=MODEL,
                   worker_sha256=hashlib.sha256(WORKER).hexdigest(),
-                  prompt_sha256=hashlib.sha256(encode([OFFLINE, PHASES])).hexdigest(),
+                  prompt_sha256=hashlib.sha256(encode([OFFLINE, PHASES, EDIT_BUDGET])).hexdigest(),
                   max_calls=MAX_CALLS, max_tokens=16384, edit_timeout=3600, task_timeout=1200,
                   temperature=0, seed=opts.seed, max_generation=opts.max_generation,
                   eval_workers=workers,

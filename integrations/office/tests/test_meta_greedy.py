@@ -28,6 +28,49 @@ def version(data):
     return int(marker[1]) if marker else 0
 
 
+class TestEditBudget(unittest.TestCase):
+    def test_truncated_history_cannot_reset_editor_budget(self):
+        for mode in ("meta_adapt", "meta_propose", "meta_transfer"):
+            for completed in (0, 1, 20, 39, 40):
+                last = dict(role="user", content="tool output")
+                request = dict(messages=[last], temperature=1)
+                sandbox.prepare_phase_request(request, mode, completed)
+                self.assertEqual(request["temperature"], 0)
+                self.assertEqual(last["content"], "tool output")
+                self.assertEqual(request["messages"][0]["content"], sandbox.OFFLINE + sandbox.PHASES[mode])
+                self.assertTrue(request["messages"][-1]["content"].endswith(
+                    sandbox.EDIT_BUDGET.format(remaining=40-completed)))
+        solve = dict(messages=[dict(role="user", content="task")])
+        sandbox.prepare_phase_request(solve, "task_v2", 39)
+        self.assertEqual(solve["messages"], [
+            dict(role="system", content=sandbox.OFFLINE + "Solve only the current task using the provided inputs."),
+            dict(role="user", content="task"),
+        ])
+
+    def test_last_tool_slot_matches_upstream_agent(self):
+        from agent import llm_withtools as tools
+
+        notices, calls = [], []
+
+        def simulate(msg, **kwargs):
+            request = dict(messages=[dict(role="user", content=msg)])
+            sandbox.prepare_phase_request(request, "meta_adapt", len(notices))
+            text = request["messages"][-1]["content"]
+            notices.append(text)
+            if text.endswith(sandbox.EDIT_BUDGET.format(remaining=0)):
+                return "done", [], {}
+            command = "edit" if text.endswith(sandbox.EDIT_BUDGET.format(remaining=1)) else "inspect"
+            tool = {"tool_name": "bash", "tool_input": {"command": command}}
+            return "<json>" + json.dumps(tool) + "</json>", [], {}
+
+        fixture = [dict(info={"name": "bash"}, function=lambda command: calls.append(command))]
+        with patch.object(tools, "load_tools", return_value=fixture), \
+                patch.object(tools, "get_response_from_llm", simulate):
+            tools.chat_with_agent("fixture", logging=lambda _: None, tools_available="all")
+        self.assertEqual(len(notices), sandbox.MAX_CALLS)
+        self.assertEqual(calls, ["inspect"] * 39 + ["edit"])
+
+
 class TestPinnedRoute(unittest.TestCase):
     def test_single_retry_layer_and_deadline(self):
         with patch.object(sandbox, "PROVIDER", "aliyun"):

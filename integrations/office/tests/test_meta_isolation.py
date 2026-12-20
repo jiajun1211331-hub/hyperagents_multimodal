@@ -57,6 +57,8 @@ echo 'edited_once = True' >> task_agent.py
 
     def reply(request, usage):
         assert request["temperature"] == 0
+        assert request["messages"][-1]["content"].endswith(
+            sandbox.EDIT_BUDGET.format(remaining=40 - len(usage)))
         if not usage:
             phase, command = next(commands)
             assert request["messages"][0] == {"role": "system", "content": sandbox.OFFLINE + sandbox.PHASES[phase]}
@@ -110,6 +112,7 @@ echo 'edited_once = True' >> task_agent.py
         def solve(request, usage):
             assert request["temperature"] == 0
             assert request["messages"][0]["content"] == sandbox.OFFLINE + sandbox.PHASES["task_v2"]
+            assert "Remaining tool calls" not in request["messages"][-1]["content"]
             if not usage:
                 command = guard + """
 test ! -e /work/evidence
