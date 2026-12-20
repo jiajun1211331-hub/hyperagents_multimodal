@@ -11,7 +11,31 @@ RESULT = Path("/work/result.json")
 MODEL = "openai/deepseek-v4.1-flash"
 protocol = sys.stdout
 protocol_input = sys.stdin
-sys.stdout = sys.stderr
+BOUNDED = {"meta_propose", "meta_adapt", "meta_transfer", "task_v2"}
+MAX_TURN = 24000
+MAX_HISTORY = 180000
+truncations = []
+
+
+def bounded_history(messages, events):
+    """Keep the first instruction and the most recent complete tool exchanges."""
+    clipped = []
+    for index, message in enumerate(messages):
+        text = message["content"]
+        if len(text) > MAX_TURN:
+            events.append({"index": index, "from_char": MAX_TURN, "original_chars": len(text)})
+            text = text[:MAX_TURN] + "\n[truncated; inspect smaller ranges]"
+        clipped.append({"role": message["role"], "content": text})
+    size = sum(len(m["content"]) for m in clipped)
+    offset = 1
+    while size > MAX_HISTORY or len(clipped) - offset > 250:
+        end = min(offset + 2, len(clipped) - 1)
+        size -= sum(len(m["content"]) for m in clipped[offset:end])
+        offset = end
+    if offset > 1:
+        events.append({"dropped_messages": [1, offset]})
+        return clipped[:1] + clipped[offset:]
+    return clipped
 
 
 def complete(msg, model=MODEL, temperature=0.0, max_tokens=16384, msg_history=None, **kwargs):
@@ -21,8 +45,13 @@ def complete(msg, model=MODEL, temperature=0.0, max_tokens=16384, msg_history=No
         {"role": item["role"], "content": item.get("text", item.get("content", ""))}
         for item in history
     ]
+    if sys.argv[1] in BOUNDED:
+        before = len(truncations)
+        messages = bounded_history(messages, truncations)
+        for item in truncations[before:]:
+            item["turn"] = len(history)
     protocol.write("MODEL " + json.dumps({"messages": messages, "max_tokens": max_tokens,
-                                          "temperature": temperature}) + "\n")
+                                          "temperature": temperature}, ensure_ascii=False) + "\n")
     protocol.flush()
     reply = json.loads(protocol_input.readline())
     if "text" not in reply:
@@ -39,8 +68,10 @@ def initialize_repo():
 
 
 def main():
+    sys.stdout = sys.stderr
+    mode = sys.argv[1]
     sys.path.insert(0, str(REPO))
-    if sys.argv[1] in ("adapt", "transfer"):
+    if mode in ("adapt", "transfer", "meta_adapt", "meta_transfer"):
         sys.path.insert(0, "/work/meta")
 
     # Use the original module constants and interfaces. The transport is supplied
@@ -67,18 +98,37 @@ def main():
         )
 
     llm_withtools.chat_with_agent = offline_chat
-    if sys.argv[1] in ("meta", "adapt", "transfer"):
-        from meta_agent import MetaAgent
+    if mode in ("meta", "adapt", "transfer", "meta_propose", "meta_adapt", "meta_transfer"):
         os.chdir(REPO)
         initialize_repo()
+        executed = {}
+
+        def trace(frame, event, arg):
+            filename = frame.f_code.co_filename
+            if not filename.startswith(("/work/meta/meta_agent.py", "/work/meta/meta_utils/")):
+                return None
+            if event == "line":
+                executed.setdefault(filename.removeprefix("/work/meta/"), set()).add(frame.f_lineno)
+            return trace
+
+        if mode == "meta_adapt":
+            sys.settrace(trace)
+        from meta_agent import MetaAgent
         agent = MetaAgent(model=MODEL, chat_history_file="/work/trace.txt")
         agent.forward(str(REPO), "/work/evidence", int(sys.argv[2]))
         result = {"completed": True}
-    elif sys.argv[1] == "validate":
+        if mode == "meta_adapt":
+            sys.settrace(None)
+            result["executed"] = {k: sorted(v) for k, v in executed.items()}
+    elif mode in ("validate", "validate_v2"):
         from meta_agent import MetaAgent
         from task_agent import TaskAgent
         from agent.base_agent import AgentSystem
         assert issubclass(MetaAgent, AgentSystem) and issubclass(TaskAgent, AgentSystem)
+        if mode == "validate_v2":
+            import inspect
+            inspect.signature(MetaAgent.forward).bind(None, "/work/repo", "/work/evidence", 0)
+            inspect.signature(TaskAgent.forward).bind(None, {})
         result = {"completed": True}
     else:
         from task_agent import TaskAgent
@@ -89,6 +139,8 @@ def main():
         prediction, history = agent.forward(inputs)
         final = history[-1].get("text", history[-1].get("content", "")) if history else ""
         result = {"prediction": prediction, "final": final}
+    if mode in BOUNDED:
+        result["truncations"] = truncations
     RESULT.write_text(json.dumps(result, ensure_ascii=False, default=str))
 
 
