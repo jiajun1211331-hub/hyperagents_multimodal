@@ -57,36 +57,54 @@ def outer_evidence(run, train, archive, parent):
     return files
 
 
-def experiment_key(opts, run, cases, initial):
+def experiment_config(opts, cases, initial, run_id, workers):
     digest = source_fingerprint(initial)
     if digest != BASE_SHA:
         raise ValueError("expected the original M0 and T0 sources")
+    runner = [ROOT / "generate_loop.py", *(ROOT / "integrations/office").glob("*.py")]
+    return dict(protocol=PROTOCOL, run_id=run_id, parent_selection="meta_greedy",
+                head=git("rev-parse", "HEAD").decode().strip(), baseline=digest,
+                runner_sha256=source_fingerprint({p.name: p.read_bytes() for p in runner}),
+                selection=SELECTION_SHA, package=PACKAGE_SHA, image_id=image_id(), api_base=API_BASE, model=MODEL,
+                worker_sha256=hashlib.sha256(WORKER).hexdigest(),
+                prompt_sha256=hashlib.sha256(encode([OFFLINE, PHASES, EDIT_BUDGET])).hexdigest(),
+                max_calls=MAX_CALLS, max_tokens=16384, edit_timeout=3600, task_timeout=1200,
+                temperature=0, seed=opts.seed, max_generation=opts.max_generation,
+                eval_workers=workers,
+                partitions={role: case_fingerprint(group) for role, group in cases.items()})
+
+
+def experiment_key(opts, run, cases, initial):
     stamp = run / "experiment.json"
     original = read(stamp) if stamp.exists() else None
     run_id = original["run_id"] if original else uuid.uuid4().hex
-    # Lowering concurrency only changes scheduling. Keep the experiment key and
-    # every model, scoring, evidence and artifact fingerprint unchanged.
-    limit = run / "worker-limit.json"
     workers = original["eval_workers"] if original else opts.eval_workers
-    if opts.eval_workers != workers and (workers, opts.eval_workers) != (8, 4):
-        raise ValueError("only a reduction from 8 to 4 workers is supported")
-    if limit.exists() and opts.eval_workers != 4:
-        raise ValueError("resume this run with --eval_workers 4")
-    runner = [ROOT / "generate_loop.py", *(ROOT / "integrations/office").glob("*.py")]
-    config = dict(protocol=PROTOCOL, run_id=run_id, parent_selection="meta_greedy",
-                  head=git("rev-parse", "HEAD").decode().strip(), baseline=digest,
-                  runner_sha256=source_fingerprint({p.name: p.read_bytes() for p in runner}),
-                  selection=SELECTION_SHA, package=PACKAGE_SHA, image_id=image_id(), api_base=API_BASE, model=MODEL,
-                  worker_sha256=hashlib.sha256(WORKER).hexdigest(),
-                  prompt_sha256=hashlib.sha256(encode([OFFLINE, PHASES, EDIT_BUDGET])).hexdigest(),
-                  max_calls=MAX_CALLS, max_tokens=16384, edit_timeout=3600, task_timeout=1200,
-                  temperature=0, seed=opts.seed, max_generation=opts.max_generation,
-                  eval_workers=workers,
-                  partitions={role: case_fingerprint(group) for role, group in cases.items()})
+    if workers not in (4, 8) or opts.eval_workers not in (4, 8):
+        raise ValueError("meta_greedy supports 4 or 8 workers")
+    config = experiment_config(opts, cases, initial, run_id, workers)
+    if original and "e0_origin" in original:
+        from .recover_m0 import origin
+        config["e0_origin"] = origin(run, config)
     confirm(stamp, config)
-    if workers != opts.eval_workers or limit.exists():
-        confirm(limit, dict(run_id=run_id, original=8, effective=4))
+
+    record_workers(run, config, opts.eval_workers)
     return hashlib.sha256(encode(config)).hexdigest()
+
+
+def record_workers(run, config, requested):
+    """Scheduling changes never invalidate a saved model call or selection."""
+    workers, run_id = config["eval_workers"], config["run_id"]
+    limit = run / "worker-limit.json"
+    state = read(limit) if limit.exists() else dict(run_id=run_id, original=workers, effective=workers)
+    if (state["run_id"] != run_id or state["original"] != workers or state["effective"] not in (4, 8)):
+        raise ValueError("worker history does not match this experiment")
+    if state["effective"] != requested:
+        history = state.setdefault("history", [workers])
+        if history[-1] != state["effective"]:
+            history.append(state["effective"])
+        history.append(requested)
+        state["effective"] = requested
+        atomically_write(limit, encode(state))
 
 
 def attempt(opts, run, experiment_id, cases, initial, evidence, archive, parent, node, seen):
@@ -134,7 +152,13 @@ def run_meta_greedy(opts, run, cases):
     initial = base_sources()
     experiment_id = experiment_key(opts, run, cases, initial)
     print(f"meta_greedy using {opts.eval_workers} workers and {MODEL}", flush=True)
-    evidence = fixed_evidence(run, experiment_id, cases, initial, opts.eval_workers)
+    config = read(run / "experiment.json")
+    if "e0_origin" in config:
+        from .recover_m0 import verified_feedback
+        evidence = verified_feedback(run, cases, config["e0_origin"])
+        print("Reusing verified T0 Train evidence", source_fingerprint(evidence), flush=True)
+    else:
+        evidence = fixed_evidence(run, experiment_id, cases, initial, opts.eval_workers)
     chain = GreedyChain(len(cases["gate"]))
     archive, seen = [], set()
     lines = []

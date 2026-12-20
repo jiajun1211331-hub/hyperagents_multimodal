@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from integrations.office import (
-    benchmarks, experiment, meta_checkpoint, meta_greedy, meta_mutation, sandbox, transfer, verified400_v2,
+    benchmarks, experiment, meta_checkpoint, meta_greedy, meta_mutation, recover_m0, sandbox, transfer, verified400_v2,
 )
 from integrations.office.meta_checkpoint import read
 from integrations.office.sandbox import CandidateError, InfrastructureError, encode
@@ -249,8 +249,9 @@ class TestMetaGreedy(unittest.TestCase):
         self.assertEqual((self.run / "experiment.json").read_bytes(), config)
         self.assertEqual(read(self.run / "worker-limit.json")["effective"], 4)
         self.opts.eval_workers = 8
-        with self.assertRaisesRegex(ValueError, "eval_workers 4"):
-            self.drive()
+        self.assertEqual(self.drive(), 5)
+        self.assertEqual(read(self.run / "worker-limit.json")["history"], [8, 4, 8])
+        self.assertEqual((self.run / "experiment.json").read_bytes(), config)
         self.opts.eval_workers = 4
         self.assertEqual(self.parents, [0, 1, 1, 1, 1] + [5] * 15)
         self.assertEqual(self.versions, [0, 1, 2, 3, 5, 6, 7, 8, 5])
@@ -295,6 +296,44 @@ class TestMetaGreedy(unittest.TestCase):
         (self.run / "gen_5/snapshot/meta_agent.py").write_text("# tampered")
         with self.assertRaisesRegex(ValueError, "snapshot changed"):
             experiment.resolve_snapshot("best", self.run)
+
+    def test_recover_m0_keeps_all_evidence_and_all_twenty_attempts(self):
+        self.opts.eval_workers = 4
+        with patch.object(meta_greedy, "adapt_initial", side_effect=CandidateError("out-of-scope")):
+            with self.assertRaisesRegex(RuntimeError, "M0 failed"):
+                self.drive()
+        original = read(self.run / "experiment.json")
+        old_e0 = (self.run / "e0.json").read_bytes()
+        self.assertEqual(len(self.answers), 50)
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            recover_m0.recover(self.run, self.cases)
+        self.assertTrue((self.run / "gen_initial/baseline_error.json").is_file())
+        old = {k: original[k] for k in recover_m0.PREVIOUS}
+        with patch.dict(recover_m0.PREVIOUS, old):
+            backup = recover_m0.recover(self.run, self.cases)
+            self.assertTrue((backup / "gen_initial/baseline_error.json").is_file())
+            self.assertFalse((self.run / "gen_initial").exists())
+            self.assertEqual(old_e0, (self.run / "e0.json").read_bytes())
+            with self.assertRaisesRegex(ValueError, "unselected"):
+                recover_m0.recover(self.run, self.cases)
+            self.opts.eval_workers = 8
+            artifact = next(self.run.glob("evaluations/*/train/tasks/*/trace.txt"))
+            saved = artifact.read_bytes()
+            artifact.write_bytes(b"broken")
+            with self.assertRaisesRegex(ValueError, "changed T0 artifact"):
+                self.drive()
+            artifact.write_bytes(saved)
+            self.assertEqual(len(self.answers), 50)
+            self.assertFalse(self.versions)
+            with patch.object(meta_greedy, "propose", side_effect=CandidateError("invalid")):
+                self.assertEqual(self.drive(), "initial")
+            self.assertEqual(len(read(self.run / "complete.json")["archive"]), 21)
+            self.opts.eval_workers = 4
+            self.assertEqual(self.drive(), "initial")
+            self.assertEqual(read(self.run / "worker-limit.json")["history"], [4, 8, 4])
+            self.assertEqual(len(self.answers), 50 + 75 + 25)
+            self.assertEqual(self.versions, [0])
+            self.assertEqual(self.evidence, {json.loads(old_e0)["evidence"]})
 
     def test_failed_baseline_stops_and_no_improvement_scores_once(self):
         self.opts.max_generation = 2
