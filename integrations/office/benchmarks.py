@@ -1,10 +1,11 @@
 """Fixed task manifests and the existing SpreadsheetBench and OfficeQA scorers."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import time
 import tomllib
 
 from .sandbox import (
@@ -76,15 +77,8 @@ def atomically_write(path, data):
     tmp.replace(path)
 
 
-def score_case(case, candidate, output, identity):
-    output.mkdir(parents=True, exist_ok=True)
-    result_path = output / "result.json"
-    if result_path.exists():
-        result = json.loads(result_path.read_bytes())
-        if result["identity"] != identity:
-            raise ValueError(f"resume identity mismatch for {case.key}")
-        return result
-
+def solve_case(case, candidate, output, identity):
+    started = time.monotonic()
     instruction = (case.path / "instruction.md").read_text().strip()
     inputs = {"domain": case.domain, "instruction": case.instruction_prefix + instruction}
     files = dict(candidate)
@@ -107,26 +101,64 @@ def score_case(case, candidate, output, identity):
         error = None
     except CandidateError as exc:
         result, usage, artifacts, error = {"final": ""}, getattr(exc, "usage", []), {}, str(exc)
-    final = result.get("final", "")
-    if "trace.txt" in artifacts:
-        atomically_write(output / "trace.txt", artifacts["trace.txt"])
+    record = dict(id=case.key, identity=identity, final=result.get("final", ""),
+                  candidate_error=error, usage=usage)
+    for name, data in artifacts.items():
+        if name in ("output.xlsx", "trace.txt"):
+            atomically_write(output / name, data)
+    if case.worker_mode == "task_v2":
+        record.update(truncations=result.get("truncations", []), seconds=time.monotonic() - started,
+                      artifacts={k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()})
+        atomically_write(output / "answer.json", encode(record))
+    return record, artifacts
+
+
+def score_case(case, candidate, output, identity):
+    output.mkdir(parents=True, exist_ok=True)
+    result_path = output / "result.json"
+    answer_path = output / "answer.json"
+    if result_path.exists():
+        result = json.loads(result_path.read_bytes())
+        if result["identity"] != identity or result["id"] != case.key or result["score"] not in (0, 1):
+            raise ValueError(f"resume identity mismatch for {case.key}")
+        if case.worker_mode == "task_v2":
+            checksum = result.pop("checksum")
+            if hashlib.sha256(encode(result)).hexdigest() != checksum:
+                raise ValueError(f"modified result for {case.key}")
+            result["checksum"] = checksum
+        return result
+
+    if case.worker_mode == "task_v2" and answer_path.exists():
+        # A grader failure must not spend another model call or count as a wrong answer.
+        record = json.loads(answer_path.read_bytes())
+        if record["identity"] != identity or record["id"] != case.key:
+            raise ValueError(f"answer identity mismatch for {case.key}")
+        artifacts = {}
+        for name, sha in record["artifacts"].items():
+            if name not in ("output.xlsx", "trace.txt"):
+                raise ValueError("unexpected answer file")
+            artifacts[name] = (output / name).read_bytes()
+            if hashlib.sha256(artifacts[name]).hexdigest() != sha:
+                raise ValueError(f"answer changed for {case.key}")
+    else:
+        record, artifacts = solve_case(case, candidate, output, identity)
     payload = {f"/tests/{path.name}": path.read_bytes() for path in (case.path / "tests").iterdir()
                if path.is_file()}
     payload["/logs/verifier/.keep"] = b""
     if case.domain == "spreadsheetbench":
         if "output.xlsx" in artifacts:
-            atomically_write(output / "output.xlsx", artifacts["output.xlsx"])
             payload["/logs/artifacts/output.xlsx"] = artifacts["output.xlsx"]
         score = run_verifier(case.image, payload) if "output.xlsx" in artifacts else 0.0
     else:
         payload["/logs/agent/codex.txt"] = encode(
-            {"type": "item.completed", "item": {"type": "agent_message", "text": final}}
+            {"type": "item.completed", "item": {"type": "agent_message", "text": record["final"]}}
         )
         score = run_verifier(case.image, payload)
     if score not in (0, 1):
         raise InfrastructureError(f"unexpected reward on {case.key}")
-    result = {"id": case.key, "score": score, "identity": identity, "final": final,
-              "candidate_error": error, "usage": usage, "truncations": result.get("truncations", [])}
+    result = dict(record, score=score)
+    if case.worker_mode == "task_v2":
+        result["checksum"] = hashlib.sha256(encode(result)).hexdigest()
     atomically_write(result_path, encode(result))
     return result
 
@@ -151,15 +183,35 @@ def case_fingerprint(cases):
 def evaluate(cases, candidate, output, workers, identity):
     output.mkdir(parents=True, exist_ok=True)
     run_identity = hashlib.sha256(encode([identity, case_fingerprint(cases)])).hexdigest()
+    strict = cases[0].worker_mode == "task_v2"
+    report_path = output / "report.json"
+    if strict and report_path.exists():
+        if any(not (output / "tasks" / case.key / "result.json").exists() for case in cases):
+            raise ValueError("previously completed evaluation is missing results")
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
             executor.submit(score_case, case, candidate, output / "tasks" / case.key, run_identity)
             for case in cases
         ]
+        if strict:
+            try:
+                for future in as_completed(futures):
+                    future.result()
+            except Exception:
+                for future in futures:
+                    future.cancel()
+                raise
         records = [future.result() for future in futures]
     passed = int(sum(record["score"] for record in records))
     report = {"overall_accuracy": passed / len(cases), "passed": passed, "total": len(cases),
               "identity": run_identity, "candidate_errors": sum(x["candidate_error"] is not None for x in records)}
-    atomically_write(output / "predictions.jsonl", b"".join(encode(r) + b"\n" for r in records))
-    atomically_write(output / "report.json", encode(report))
+    predictions = b"".join(encode(r) + b"\n" for r in records)
+    if strict:
+        report["predictions_sha256"] = hashlib.sha256(predictions).hexdigest()
+        if report_path.exists():
+            if json.loads(report_path.read_bytes()) != report:
+                raise ValueError("completed evaluation changed")
+            return report
+    atomically_write(output / "predictions.jsonl", predictions)
+    atomically_write(report_path, encode(report))
     return report

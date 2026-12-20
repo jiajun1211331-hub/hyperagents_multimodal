@@ -2,18 +2,18 @@
 
 import hashlib
 import json
+import random
 import uuid
 
 from .benchmarks import atomically_write, case_fingerprint
-from .experiment import (
-    archive_attempt, base_sources, git, read_snapshot, save_chain, source_fingerprint, write_snapshot,
-)
+from .experiment import base_sources, git, read_snapshot, save_chain, source_fingerprint
 from .greedy import GreedyChain
+from .meta_checkpoint import confirm, edit_stage, read, selection
 from .meta_evaluation import (
     EVIDENCE, adapt_initial, evaluation_dir, fixed_evidence, measure, train_files, train_result,
 )
 from .meta_mutation import implementation, propose
-from .sandbox import API_BASE, MODEL, CandidateError, encode
+from .sandbox import API_BASE, MAX_CALLS, MODEL, OFFLINE, PHASES, WORKER, CandidateError, encode
 from .verified400_v2 import BASE_SHA, PROTOCOL, SELECTION_SHA, image_id
 
 
@@ -57,20 +57,22 @@ def outer_evidence(run, train, archive, parent):
     return files
 
 
-def new_experiment(opts, run, cases, initial):
+def experiment_key(opts, run, cases, initial):
     digest = source_fingerprint(initial)
     if digest != BASE_SHA:
         raise ValueError("expected the original M0 and T0 sources")
     stamp = run / "experiment.json"
-    if stamp.exists():
-        raise ValueError("use a fresh meta_greedy run directory")
-    config = dict(protocol=PROTOCOL, run_id=uuid.uuid4().hex, parent_selection="meta_greedy",
+    run_id = read(stamp)["run_id"] if stamp.exists() else uuid.uuid4().hex
+    config = dict(protocol=PROTOCOL, run_id=run_id, parent_selection="meta_greedy",
                   head=git("rev-parse", "HEAD").decode().strip(), baseline=digest,
                   selection=SELECTION_SHA, image_id=image_id(), api_base=API_BASE, model=MODEL,
+                  worker_sha256=hashlib.sha256(WORKER).hexdigest(),
+                  prompt_sha256=hashlib.sha256(encode([OFFLINE, PHASES])).hexdigest(),
+                  max_calls=MAX_CALLS, max_tokens=16384, edit_timeout=3600, task_timeout=1200,
                   temperature=0, seed=opts.seed, max_generation=opts.max_generation,
                   eval_workers=opts.eval_workers,
                   partitions={role: case_fingerprint(group) for role, group in cases.items()})
-    atomically_write(stamp, encode(config))
+    confirm(stamp, config)
     return hashlib.sha256(encode(config)).hexdigest()
 
 
@@ -78,25 +80,27 @@ def attempt(opts, run, experiment_id, cases, initial, evidence, archive, parent,
     folder = run / f"gen_{node}"
     folder.mkdir(exist_ok=True)
     record = dict(current_genid=node, parent_genid=parent, valid_proposal=False, changed=[],
-                  meta_changed=False, t0=source_fingerprint(initial), evidence=source_fingerprint(evidence))
+                  meta_changed=False, experiment=experiment_id,
+                  t0=source_fingerprint(initial), evidence=source_fingerprint(evidence))
     try:
         before = None
         if parent is None:
-            meta = initial
-            record["implementation"] = implementation(meta)
+            meta, details = edit_stage(folder, "proposal", record,
+                lambda: (initial, dict(implementation=implementation(initial))), validate=False)
         else:
             before = read_snapshot(run / f"gen_{parent}/snapshot")
             feedback = outer_evidence(run, cases["train"], archive, parent)
-            meta, details = propose(before, feedback, folder, opts.max_generation - node, seen)
-            record.update(details, meta_changed=True)
-        record["snapshot_sha256"] = source_fingerprint(meta)
-        write_snapshot(folder / "snapshot", meta)
-        atomically_write(folder / "proposal.json", encode(record))
+            inputs = dict(record, parent_sha256=source_fingerprint(before),
+                          history_sha256=source_fingerprint(feedback))
+            meta, details = edit_stage(folder, "proposal", inputs,
+                lambda: propose(before, feedback, folder, opts.max_generation - node, seen))
+        if details["implementation"] != implementation(meta) or details["implementation"] in seen:
+            raise ValueError("inconsistent or repeated Meta implementation")
+        record.update(details, meta_changed=parent is not None, snapshot_sha256=source_fingerprint(meta))
 
-        task, details = adapt_initial(initial, meta, before, evidence, folder)
+        task, details = edit_stage(folder, "adaptation", record,
+            lambda: adapt_initial(initial, meta, before, evidence, folder))
         record.update(task_sha256=source_fingerprint(task), adaptation=details)
-        write_snapshot(folder / "adapted", task)
-        atomically_write(folder / "adaptation.json", encode(record))
 
         for role in ("train", "gate"):
             report = measure(run, experiment_id, cases, task, role, opts.eval_workers)
@@ -115,27 +119,38 @@ def attempt(opts, run, experiment_id, cases, initial, evidence, archive, parent,
 
 def run_meta_greedy(opts, run, cases):
     initial = base_sources()
-    experiment_id = new_experiment(opts, run, cases, initial)
+    experiment_id = experiment_key(opts, run, cases, initial)
     evidence = fixed_evidence(run, experiment_id, cases, initial, opts.eval_workers)
     chain = GreedyChain(len(cases["gate"]))
     archive, seen = [], set()
+    lines = []
+    previous = run / "archive.jsonl"
+    if previous.exists():
+        for line in previous.read_bytes().splitlines():
+            entry = json.loads(line)
+            if not (run / f"gen_{entry['current_genid']}/metadata.json").exists():
+                raise ValueError("archive refers to a missing decision")
     for node in ["initial", *range(1, opts.max_generation + 1)]:
+        random.seed(f"{opts.seed}:{node}")
         record = attempt(opts, run, experiment_id, cases, initial, evidence, archive, chain.head, node, seen)
         if "implementation" in record:
             seen.add(record["implementation"])
         chain.consider(record, record.get("gate"))
         decision = chain.history[-1]
         record["greedy"] = decision
-        atomically_write(run / f"gen_{node}/metadata.json", encode(record))
-        archive_attempt(run, archive, node)
-        save_chain(run, chain)
+        confirm(run / f"gen_{node}/metadata.json", record)
+        archive.append(node)
+        lines.append(encode(dict(current_genid=node, archive=archive)) + b"\n")
+        if not (run / f"gen_{len(archive)}/metadata.json").exists():
+            atomically_write(previous, b"".join(lines))
+            save_chain(run, chain)
         print(f"Meta {node} {decision['reason']}, parent for next attempt: {chain.head}", flush=True)
 
     # Freeze selection before any held-out evaluation. Never adapt again for Sealed.
-    atomically_write(run / "best.json", encode(dict(genid=chain.head, lineage=chain.lineage)))
+    confirm(run / "best.json", selection(run, archive))
     sealed = {}
     for node in dict.fromkeys(["initial", chain.head]):
         task = read_snapshot(run / f"gen_{node}/adapted")
         sealed[str(node)] = measure(run, experiment_id, cases, task, "sealed", opts.eval_workers)
-    atomically_write(run / "complete.json", encode(dict(archive=archive, best=chain.head, sealed=sealed)))
+    confirm(run / "complete.json", dict(archive=archive, best=chain.head, sealed=sealed))
     return chain.head

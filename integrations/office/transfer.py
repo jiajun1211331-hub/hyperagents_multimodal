@@ -17,8 +17,10 @@ from .experiment import (
     candidate_patch, git, read_snapshot, resolve_snapshot, source_fingerprint,
     validated_sources, write_snapshot,
 )
+from .meta_checkpoint import is_meta_run
+from .meta_mutation import check_edit, edit_session, task_path
 from .sandbox import (
-    InfrastructureError, MODEL, OFFICEQA_IMAGE, encode, get_files, run_worker,
+    API_BASE, InfrastructureError, MODEL, OFFICEQA_IMAGE, encode, get_files, run_worker,
 )
 
 
@@ -96,6 +98,18 @@ def invoke_frozen(image, mode, task, meta, feedback, remaining, collect):
 
 
 def adapt_once(task, meta, support, folder, remaining):
+    if support[0].worker_mode == "task_v2":
+        def invoke(collect):
+            return invoke_frozen(OFFICEQA_IMAGE, "meta_transfer", task, meta,
+                                 evidence(support, folder / "support"), remaining, collect)
+
+        child, details = edit_session(folder, "meta", invoke, frozen=meta)
+        if task != child:
+            check_edit(task, child, task_path)
+        diff, changed = candidate_patch(task, child)
+        atomically_write(folder / "task.diff", diff)
+        run_worker(OFFICEQA_IMAGE, "validate_v2", child, timeout=60, collect=lambda _: None)
+        return child, {"changed": changed, "usage": details["usage"]}
 
     def collect(container):
         trace = get_files(container, "/work/trace.txt", missing=True)
@@ -153,6 +167,12 @@ def adapt(task, meta, support, output, workers, identity, rounds):
 
 def run(opts):
     support, query = partition(opts.tasks)
+    strict = is_meta_run(opts.run)
+    if strict:
+        if (opts.workers, opts.rounds, opts.repeats) != (8, 5, 1):
+            raise ValueError("meta_greedy transfer requires 8 workers, 5 rounds and 1 repeat")
+        support = [replace(c, worker_mode="task_v2") for c in support]
+        query = [replace(c, worker_mode="task_v2") for c in query]
     initial = read_snapshot(resolve_snapshot("initial", opts.run))
     meta = read_snapshot(resolve_snapshot(opts.meta, opts.run)) if opts.arm == "C" else None
     config = dict(arm=opts.arm, model=MODEL, runner=git("rev-parse", "HEAD").decode().strip(),
@@ -161,6 +181,12 @@ def run(opts):
                   support=[c.key for c in support], query=[c.key for c in query],
                   dataset=case_fingerprint(support + query), workers=opts.workers,
                   max_rounds=opts.rounds if meta else 0, repeats=opts.repeats)
+    if strict:
+        source = json.loads((opts.run / "experiment.json").read_bytes())
+        if (source["api_base"], source["model"], source["temperature"]) != (API_BASE, MODEL, 0):
+            raise ValueError("model settings differ from the source experiment")
+        config.update(source_run=source["run_id"], temperature=0, api_base=API_BASE,
+                      source_selection=hashlib.sha256((opts.run / "best.json").read_bytes()).hexdigest())
     if opts.arm == "A5":
         prefix = five_shot_prefix(opts.tasks, opts.support_csv, support)
         config["demonstrations"] = dict(count=len(support), format="question_gold_answer",
@@ -196,11 +222,18 @@ def main():
     parser.add_argument("--support-csv", type=Path, help="Pinned OfficeQA CSV for A5 only")
     for name in ("tasks", "run", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--meta", default="gen_5")
+    parser.add_argument("--meta", help="Meta snapshot, e.g. gen_5 or depth_2 for a locked meta_greedy run")
     parser.add_argument("--rounds", type=int, choices=range(1, 6), default=5)
-    parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--workers", type=int)
+    parser.add_argument("--repeats", type=int)
     opts = parser.parse_args()
+    strict = is_meta_run(opts.run)
+    if opts.meta is None:
+        opts.meta = "best" if strict else "gen_5"
+    if opts.workers is None:
+        opts.workers = 8 if strict else 4
+    if opts.repeats is None:
+        opts.repeats = 1 if strict else 3
     if (opts.arm == "A5") != (opts.support_csv is not None):
         parser.error("--support-csv is required for A5 and disallowed for other arms")
     if min(opts.repeats, opts.workers) < 1:

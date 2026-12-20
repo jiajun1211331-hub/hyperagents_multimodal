@@ -6,7 +6,7 @@ import json
 from .benchmarks import atomically_write, evaluate
 from .experiment import candidate_patch, source_fingerprint
 from .meta_mutation import check_edit, check_execution, edit_session, task_path
-from .sandbox import CandidateError, SPREADSHEET_IMAGE, encode, run_worker
+from .sandbox import SPREADSHEET_IMAGE, encode
 from .transfer import invoke_frozen
 
 EVIDENCE = "/work/evidence/"
@@ -86,5 +86,4 @@ def adapt_initial(initial, meta, parent_meta, evidence, folder):
     if parent_meta is not None:
         check_execution(parent_meta, meta, details["executed"])
     _, changed = check_edit(initial, child, task_path)
-    run_worker(SPREADSHEET_IMAGE, "validate_v2", child, timeout=60, collect=lambda _: None)
     return child, dict(changed=changed, usage=details["usage"])

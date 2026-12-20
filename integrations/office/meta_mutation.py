@@ -143,5 +143,4 @@ def propose(before, evidence, folder, remaining, seen):
     patch, _ = candidate_patch(before, child)
     atomically_write(folder / "meta.diff", patch)
     digest, changed = check_edit(before, child, meta_path, seen)
-    run_worker(SPREADSHEET_IMAGE, "validate_v2", child, timeout=60, collect=lambda _: None)
     return child, dict(implementation=digest, changed=changed, mutation_usage=details["usage"])

@@ -416,7 +416,11 @@ def evolve(opts):
         return run_locked(opts, run, cases)
 
 
-def resolve_snapshot(reference, run):
+def resolve_snapshot(reference, run, *, task=False):
+    from .meta_checkpoint import is_meta_run, resolve_version
+
+    if is_meta_run(run):
+        return resolve_version(reference, run, task=task)
     path = Path(reference)
     if path.is_dir():
         return path
@@ -445,7 +449,8 @@ def evaluate_officeqa():
     parser.add_argument("--adapt-tasks", type=Path,
                         help="Separate OfficeQA development assets for one frozen-Meta adaptation")
     opts = parser.parse_args()
-    paths = {role: resolve_snapshot(getattr(opts, role), opts.run) for role in ("meta", "task")}
+    paths = {role: resolve_snapshot(getattr(opts, role), opts.run, task=role == "task")
+             for role in ("meta", "task")}
     sources = {role: read_snapshot(path) for role, path in paths.items()}
     cases = officeqa_cases(opts.tasks)
     development = officeqa_cases(opts.adapt_tasks, development=True) if opts.adapt_tasks else []
