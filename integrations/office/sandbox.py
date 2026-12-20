@@ -11,8 +11,20 @@ import tarfile
 from threading import Thread
 import time
 
-MODEL = "deepseek-v4.1-flash"
-API_BASE = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+
+def model_route(provider):
+    if provider == "aliyun":
+        return "deepseek-v4.1-flash", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    if provider == "tencent":
+        from .quota_failover import BACKUP_BASE, BACKUP_MODEL
+
+        return BACKUP_MODEL, BACKUP_BASE
+    raise ValueError("HYPERAGENTS_MODEL_PROVIDER must be aliyun or tencent")
+
+
+# Select once so the experiment identity, container and host transport agree.
+PROVIDER = os.environ.get("HYPERAGENTS_MODEL_PROVIDER", "aliyun")
+MODEL, API_BASE = model_route(PROVIDER)
 WORKER = Path(__file__).with_name("worker.py").read_bytes()
 SPREADSHEET_IMAGE = "rsihub-verified400:codex0149"
 OFFICEQA_IMAGE = "officeqa-pro:sha256-9bdc73905da7908b8d688f20ec2a12d0c5267730e1ea4716624f414a913ae4bc"
@@ -104,6 +116,16 @@ def get_files(container, path, *, missing=False, regular_only=False):
 
 
 def read_token():
+    if PROVIDER == "tencent":
+        from .quota_failover import read_backup_key
+
+        path = os.environ.get("HYPERAGENTS_TENCENT_CREDENTIAL_FILE")
+        if not path:
+            raise InfrastructureError("Set HYPERAGENTS_TENCENT_CREDENTIAL_FILE")
+        try:
+            return read_backup_key(Path(path))
+        except (OSError, ValueError):
+            raise InfrastructureError("Invalid Tencent credential file") from None
     token = os.getenv("HYPERAGENTS_API_KEY")
     if token:
         return token
@@ -126,9 +148,10 @@ def completion(request, usage):
     if sum(len(msg["content"]) for msg in messages) > 580_000:
         raise CandidateError("model history exceeds limit")
     max_tokens = min(16384, max(1, int(request.get("max_tokens", 16384))))
+    token = read_token()
     try:
         reply = litellm.completion(
-            model=f"openai/{MODEL}", api_base=API_BASE, api_key=read_token(), messages=messages,
+            model=f"openai/{MODEL}", api_base=API_BASE, api_key=token, messages=messages,
             temperature=float(request.get("temperature", 0)), max_tokens=max_tokens,
             timeout=100, num_retries=2,
         )
@@ -155,6 +178,7 @@ def create_container(client, image, command):
         ulimits=[Ulimit(name="fsize", soft=MAX_ARTIFACT, hard=MAX_ARTIFACT)],
         log_config=LogConfig(type="json-file", config={"max-size": "2m", "max-file": "1"}),
         environment={"HOME": "/work", "TMPDIR": "/tmp", "PYTHONDONTWRITEBYTECODE": "1",
+                     "HYPERAGENTS_WORKER_MODEL": MODEL,
                      "MPLCONFIGDIR": "/tmp/matplotlib", "PATH": "/usr/bin:/usr/local/bin:/bin"},
     )
 
@@ -209,8 +233,13 @@ def run_worker(image, mode, files, *, timeout, collect, iterations=0):
                     if mode in PHASES:
                         request["temperature"] = 0
                         request["messages"].insert(0, {"role": "system", "content": OFFLINE + PHASES[mode]})
+                    started = time.monotonic()
                     response = completion(request, usage)
                     last_response = response["text"]
+                    if mode in PHASES and os.getenv("HYPERAGENTS_LOG_USAGE") == "1":
+                        print(f"model_ok mode={mode} worker={container.short_id} call={len(usage)} "
+                              f"tokens={usage[-1].get('total_tokens', 0)} "
+                              f"seconds={time.monotonic() - started:.1f}", flush=True)
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
                     raise CandidateError("invalid model request frame") from exc
                 child.stdin.write(encode(response) + b"\n")

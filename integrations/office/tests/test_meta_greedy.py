@@ -3,6 +3,7 @@
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -11,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from integrations.office import (
-    benchmarks, experiment, meta_checkpoint, meta_greedy, meta_mutation, transfer, verified400_v2,
+    benchmarks, experiment, meta_checkpoint, meta_greedy, meta_mutation, sandbox, transfer, verified400_v2,
 )
 from integrations.office.meta_checkpoint import read
 from integrations.office.sandbox import CandidateError, InfrastructureError, encode
@@ -24,6 +25,29 @@ TASK = "/work/repo/task_agent.py"
 def version(data):
     marker = re.search(rb"fixture=(\d+)", data)
     return int(marker[1]) if marker else 0
+
+
+class TestPinnedRoute(unittest.TestCase):
+    def test_route_and_credential_isolation(self):
+        self.assertEqual(sandbox.model_route("tencent"), (
+            "deepseek-v4.1-flash-1017", "https://tokenhub.tencentmaas.com/plan/v3"))
+        self.assertEqual(sandbox.model_route("aliyun")[0], "deepseek-v4.1-flash")
+        with self.assertRaises(ValueError):
+            sandbox.model_route("auto")
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"HYPERAGENTS_API_KEY": "other"}, clear=True):
+            key = Path(directory) / "credential"
+            key.write_text("sk-tp-fixture\n")
+            key.chmod(0o600)
+            with patch.object(sandbox, "PROVIDER", "tencent"):
+                with self.assertRaises(InfrastructureError):
+                    sandbox.read_token()
+                os.environ["HYPERAGENTS_TENCENT_CREDENTIAL_FILE"] = str(key)
+                self.assertEqual(sandbox.read_token(), "sk-tp-fixture")
+                key.chmod(0o644)
+                with self.assertRaises(InfrastructureError):
+                    sandbox.read_token()
+            with patch.object(sandbox, "PROVIDER", "aliyun"):
+                self.assertEqual(sandbox.read_token(), "other")
 
 
 class TestMetaGreedy(unittest.TestCase):

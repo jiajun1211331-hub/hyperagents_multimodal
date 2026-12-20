@@ -8,7 +8,7 @@ from pathlib import Path
 
 REPO = Path("/work/repo")
 RESULT = Path("/work/result.json")
-MODEL = "openai/deepseek-v4.1-flash"
+MODEL = "openai/" + os.environ.get("HYPERAGENTS_WORKER_MODEL", "deepseek-v4.1-flash")
 protocol = sys.stdout
 protocol_input = sys.stdin
 BOUNDED = {"meta_propose", "meta_adapt", "meta_transfer", "task_v2"}

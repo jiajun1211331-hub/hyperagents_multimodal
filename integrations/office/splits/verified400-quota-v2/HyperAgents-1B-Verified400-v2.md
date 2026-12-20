@@ -6,7 +6,7 @@
 
 先在 SpreadsheetBench 上做 **20 次 Meta 提案**。所有版本读取相同的 **50 题训练反馈**，各自从初始 Task 出发改造 **1 轮**。仅当新 Task 在 **固定 25 题 Gate** 上多答对至少一题，才保留产生它的 Meta。待谱系锁定后，再单独比较各晋级版本在 OfficeQA 上的迁移收益。
 
-> **当前进度**　已实现 `meta_greedy`，按 [v2 正式题单](selection.json) 制备了 100 个任务包，并完成 200 次离线评分对照。4 道题存在已知评分例外，详见[运行与验收记录](RUNBOOK.md)。[逐题审计表](audit.csv)和[历史回算](replay.csv)只用于解释题单。本次未调用模型，未启动正式实验。
+> **准备工作**　已实现 `meta_greedy`，按 [v2 正式题单](selection.json) 制备了 100 个任务包，并完成 200 次离线评分对照。4 道题存在已知评分例外，详见[运行与验收记录](RUNBOOK.md)。[逐题审计表](audit.csv)和[历史回算](replay.csv)只用于解释题单。
 
 ## 1. 实验配置
 
@@ -17,7 +17,7 @@
 | 外层 | 每次由当前保留的 Meta 提出一个修改自身的候选。最多 20 次，含无效提案。初始基线单独测量 |
 | 内层 | 冻结待评 Meta，加载全新 T0 和相同的 50 题反馈。50 题共同生成一份 Task 补丁 |
 | 晋级 | Gate 通过数严格提高才晋级。只继承 Meta，每次内层都重新加载 T0 |
-| 模型与预算 | DeepSeek V4.1 Flash，锁定同一服务商及具体模型版本。温度 0，框架种子 0，逐题并发 8，每组运行 1 次 |
+| 模型与预算 | r1 全程固定腾讯云 `deepseek-v4.1-flash-1017`。温度 0，框架种子 0，逐题并发优先 8，遇到并发限制降到 4，每组运行 1 次 |
 | 运行环境 | `jiajun_cpu`，沿用断网 Docker。宿主转发模型请求，凭据只在宿主侧加载 |
 | 后续迁移 | OfficeQA Pro 前 5 题支持集、余下 128 题查询集，最多改造 5 轮。独立安排，结果不参与源域选择 |
 
@@ -119,7 +119,7 @@ v2 能区分原来并列的三个历史版本。这些记录参与过选题，�
 - [x] 核对原始题库、输入和参考工作簿、评分范围及评分器版本。用全部 100 题检查参考提交和原样输入，异常逐题排查，保留题单和评分规则。
 - [x] 确认旧 Sealed 25 题及评分规则保持一致。复核 `341-40` 和 `39903` 的重算差异。
 - [x] 核对初始源码、任务包、模型配置和环境，完成离线回归。初始快照排除历史轨迹和审计文件。
-- [ ] 后续单独验证真实模型调用，再决定正式启动时间。
+- [ ] 在单独的实验目录完成真实 Train 回归，确认后启动源域实验。
 
 **校验值**
 
@@ -128,13 +128,15 @@ v2 能区分原来并列的三个历史版本。这些记录参与过选题，�
 | v2 `selection.json` | `f5dbf7c91a9c8d52367d767ec58b5d9aca3b291a3189d103f6780ccb865f1d3f` |
 | 原始 Verified400 `dataset.json`（按划分说明） | `bcecaa89a005bd4e3bbe98da150a86e8062c27f262e575d5e47bd9861b3525e7` |
 
-**正式启动命令**　以下命令将产生模型调用，当前尚未执行。准备数据、日志、快照和临时文件都放在新实验目录内。
+**正式启动命令**　以下命令将产生模型调用。先按[运行说明](RUNBOOK.md)配置宿主凭据。准备数据、日志、快照和临时文件都放在新实验目录内。
 
 ```bash
 cd /dcar_ai_vepfs_new/multimodal/lujiajun/rsi
 NAME=verified400-quota-v2-meta-greedy-1b-r1
 JOB="$PWD/HyperAgents/outputs/work_dirs/$NAME"
 SPLIT="$PWD/HyperAgents/integrations/office/splits/verified400-quota-v2"
+export HYPERAGENTS_MODEL_PROVIDER=tencent
+export HYPERAGENTS_TENCENT_CREDENTIAL_FILE="${HYPERAGENTS_TENCENT_CREDENTIAL_FILE:?Set the Tencent credential file path}"
 bash run_experiment.sh generate "$NAME" \
   --domains spreadsheetbench --parent_selection meta_greedy \
   --max_generation 20 --eval_workers 8 --seed 0 --skip_staged_eval \
