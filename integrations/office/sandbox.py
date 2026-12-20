@@ -136,6 +136,18 @@ def read_token():
     raise InfrastructureError("Set HYPERAGENTS_CREDENTIAL_FILE or HYPERAGENTS_API_KEY")
 
 
+def transport_options(remaining):
+    if PROVIDER != "tencent":
+        return dict(timeout=100, num_retries=2)
+    if remaining <= 0:
+        raise CandidateError("candidate timed out")
+    # Only the SDK retries. Combining its retries with LiteLLM's num_retries
+    # sent up to five requests for a single slow generation. Allow longer
+    # generations, keeping the total read budget below the previous 5 * 100s.
+    retries = 2 if remaining >= 500 else 1 if remaining >= 335 else 0
+    return dict(timeout=min(165, remaining), max_retries=retries)
+
+
 def completion(request, usage):
     import litellm
 
@@ -149,14 +161,19 @@ def completion(request, usage):
         raise CandidateError("model history exceeds limit")
     max_tokens = min(16384, max(1, int(request.get("max_tokens", 16384))))
     token = read_token()
+    deadline = request.get("_host_deadline", float("inf"))
+    transport = transport_options(deadline - time.monotonic())
     try:
         reply = litellm.completion(
             model=f"openai/{MODEL}", api_base=API_BASE, api_key=token, messages=messages,
             temperature=float(request.get("temperature", 0)), max_tokens=max_tokens,
-            timeout=100, num_retries=2,
+            **transport,
         )
     except Exception as exc:
         status = getattr(exc, "status_code", None)
+        if (PROVIDER == "tencent" and time.monotonic() >= deadline
+                and "Timeout" in type(exc).__name__):
+            raise CandidateError("candidate timed out") from None
         if status == 400:
             raise CandidateError("model rejected the request (400)") from None
         raise InfrastructureError(f"model request failed ({type(exc).__name__}, {status})") from None
@@ -230,6 +247,7 @@ def run_worker(image, mode, files, *, timeout, collect, iterations=0):
                     raise CandidateError("model request budget exceeded")
                 try:
                     request = json.loads(line[6:])
+                    request["_host_deadline"] = deadline
                     if mode in PHASES:
                         request["temperature"] = 0
                         request["messages"].insert(0, {"role": "system", "content": OFFLINE + PHASES[mode]})

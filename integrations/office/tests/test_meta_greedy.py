@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -28,6 +29,31 @@ def version(data):
 
 
 class TestPinnedRoute(unittest.TestCase):
+    def test_single_retry_layer_and_deadline(self):
+        with patch.object(sandbox, "PROVIDER", "aliyun"):
+            self.assertEqual(sandbox.transport_options(600), dict(timeout=100, num_retries=2))
+        with patch.object(sandbox, "PROVIDER", "tencent"):
+            for seconds, attempts in ((1200, 3), (500, 3), (350, 2), (240, 1), (15, 1)):
+                opts = sandbox.transport_options(seconds)
+                self.assertNotIn("num_retries", opts)
+                self.assertEqual(opts["max_retries"] + 1, attempts)
+                self.assertLessEqual(opts["timeout"] * attempts, min(seconds, 495))
+            with self.assertRaises(CandidateError):
+                sandbox.transport_options(0)
+            request = {"messages": [{"role": "user", "content": "fixture"}], "_host_deadline": 25}
+            def fail(**kwargs):
+                self.assertEqual(kwargs["timeout"], 15)
+                self.assertEqual(kwargs["max_retries"], 0)
+                raise TimeoutError()
+            with patch.dict(sys.modules, {"litellm": SimpleNamespace(completion=fail)}), \
+                    patch.object(sandbox, "read_token", return_value="fixture"):
+                with patch.object(sandbox.time, "monotonic", side_effect=[10, 20]), \
+                        self.assertRaises(InfrastructureError):
+                    sandbox.completion(request, [])
+                with patch.object(sandbox.time, "monotonic", side_effect=[10, 25]), \
+                        self.assertRaisesRegex(CandidateError, "candidate timed out"):
+                    sandbox.completion(request, [])
+
     def test_dsml_delimiters_and_retry(self):
         from agent import llm_withtools as tools
 
