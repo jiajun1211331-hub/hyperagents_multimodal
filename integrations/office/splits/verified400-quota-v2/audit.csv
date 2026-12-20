@@ -1,0 +1,101 @@
+split,id,type,operation_group,operation,difficulty,gpt_54,opus_46,tetra,original_split,G0,G1,G2,G3,G4,G5,G6,G7,G8,G9,G10
+train,49300,C,Lookup & Cross-Reference,Two-Criteria Lookup,Moderate,1,1,1,unused,,,,,,,,,,,
+train,36277,C,Lookup & Cross-Reference,Header-Based Lookup,Simple,0,1,1,gate,1,1,1,1,1,1,1,1,1,1,1
+train,58032,C,Lookup & Cross-Reference,Compound Lookup Formula,Complex,0,0,1,unused,,,,,,,,,,,
+train,32023,C,Lookup & Cross-Reference,Date-Based Department Lookup,Complex,0,0,1,unused,,,,,,,,,,,
+train,55427,C,Lookup & Cross-Reference,Cross-Sheet Lookup,Moderate,0,1,1,train,0,0,0,1,0,0,0,0,0,0,0
+train,194-19,S,Lookup & Cross-Reference,Cross-Sheet Lookup,Very Complex,1,1,1,unused,,,,,,,,,,,
+train,54667,C,Lookup & Cross-Reference,Conditional Lookup Override,Moderate,1,1,1,unused,,,,,,,,,,,
+train,45944,C,Lookup & Cross-Reference,Cross-Table Matching,Complex,0,0,1,train,0,0,0,0,0,0,0,0,0,0,0
+train,52964,C,Lookup & Cross-Reference,Lookup With Arithmetic,Moderate,0,1,1,unused,,,,,,,,,,,
+train,58723,C,Lookup & Cross-Reference,Latest Entry Detection,Moderate,1,1,1,unused,,,,,,,,,,,
+train,37900,C,Lookup & Cross-Reference,Date-Based Lookup,Simple,0,0,0,train,1,1,1,1,1,1,0,1,1,1,1
+train,48620,C,Lookup & Cross-Reference,Nth Match Lookup,Moderate,0,1,1,train,1,1,1,1,1,1,0,1,1,1,1
+train,47933,C,Conditional Aggregation,Conditional Multiplication,Simple,0,1,1,unused,,,,,,,,,,,
+train,43436,C,Conditional Aggregation,Point-In-Time Counting,Moderate,0,0,0,unused,,,,,,,,,,,
+train,263-1,S,Conditional Aggregation,Grouped Area Calculation,Moderate,1,1,1,unused,,,,,,,,,,,
+train,50324,C,Conditional Aggregation,Cross-Selling Analysis,Complex,1,1,1,train,1,1,1,1,1,1,1,1,1,1,1
+train,39046,C,Conditional Aggregation,Multi-Step Conditional Count,Complex,1,1,1,unused,,,,,,,,,,,
+train,398-14,S,Conditional Aggregation,Multi-Sheet Aggregation,Very Complex,0,0,0,unused,,,,,,,,,,,
+train,53161,C,Conditional Aggregation,Schedule-Based Aggregation,Very Complex,0,1,0,unused,,,,,,,,,,,
+train,47766,C,Conditional Aggregation,Date-Filtered Conditional Sum,Complex,1,1,1,unused,,,,,,,,,,,
+train,367-23,S,Data Filtering & Sorting,Precision-Aware Row Deletion,Complex,0,1,1,unused,,,,,,,,,,,
+train,387-16,S,Data Filtering & Sorting,Matched Value Removal,Complex,0,1,1,unused,,,,,,,,,,,
+train,48080,C,Data Filtering & Sorting,Nth Row Extraction,Simple,0,0,1,train,1,1,1,1,1,1,1,1,1,1,1
+train,236-22,S,Data Filtering & Sorting,Pattern-Based Row Deletion,Complex,0,1,0,unused,,,,,,,,,,,
+train,493-5,S,Data Filtering & Sorting,Paired Row Deletion,Moderate,1,0,1,unused,,,,,,,,,,,
+train,50971,C,Data Filtering & Sorting,Duplicate Value Extraction,Moderate,1,0,1,gate,1,1,1,1,1,1,1,1,1,1,1
+train,534-26,S,Data Filtering & Sorting,Conditional Column Deletion,Moderate,0,0,1,train,0,0,0,0,0,0,0,0,0,0,0
+train,448-11,S,Data Filtering & Sorting,Duplicate Row Deletion,Simple,0,0,1,train,1,1,1,1,1,1,1,1,1,1,1
+train,51680,C,Text & String Processing,Header Concatenation,Moderate,0,0,1,unused,,,,,,,,,,,
+train,51586,C,Text & String Processing,Substring Containment Check,Simple,0,1,1,gate,1,1,1,1,1,1,1,1,1,1,1
+train,36191,C,Text & String Processing,String Extraction,Simple,1,1,1,unused,,,,,,,,,,,
+train,118-50,S,Text & String Processing,Word Pattern Matching,Very Complex,0,0,1,unused,,,,,,,,,,,
+train,146-49,S,Text & String Processing,Word Pattern Matching,Very Complex,1,0,0,unused,,,,,,,,,,,
+train,41420,C,Text & String Processing,Digit Dedup Sort,Complex,1,0,1,unused,,,,,,,,,,,
+train,43589,C,Text & String Processing,Text Range Parsing,Simple,0,1,1,train,1,1,1,1,1,1,1,1,1,1,1
+train,547-43,S,Data Restructuring,Transpose With Lookup,Complex,1,1,1,unused,,,,,,,,,,,
+train,531-18,S,Data Restructuring,Multi-Column Unpivot,Complex,1,1,1,unused,,,,,,,,,,,
+train,13-1,S,Data Restructuring,Cross-Sheet Consolidation,Very Complex,1,1,1,unused,,,,,,,,,,,
+train,52305,C,Data Restructuring,Time-Based Crosstab,Complex,0,0,1,unused,,,,,,,,,,,
+train,61-4,S,Data Restructuring,Consecutive Value Merging,Very Complex,1,0,1,unused,,,,,,,,,,,
+train,80-42,S,Data Restructuring,Multi-Sheet Consolidation,Complex,0,0,0,train,0,0,0,0,0,0,0,0,0,0,0
+train,50486,C,Classification & Conditional Logic,Conditional Labeling,Simple,0,0,1,train,0,0,0,0,0,0,0,0,0,0,0
+train,52575,C,Classification & Conditional Logic,Segmented Dual-Condition Check,Complex,1,1,1,unused,,,,,,,,,,,
+train,32438,C,Formula & Specialized Calculation,Time Extraction,Simple,0,0,1,unused,,,,,,,,,,,
+train,52807,C,Formula & Specialized Calculation,Conditional Formula Switching,Complex,1,1,1,unused,,,,,,,,,,,
+train,486-17,S,Formula & Specialized Calculation,Date Reformatting,Simple,0,1,1,unused,,,,,,,,,,,
+train,44017,C,Formula & Specialized Calculation,Phased Rate Calculation,Very Complex,0,0,0,gate,0,0,0,0,0,0,0,0,0,0,0
+train,48982,C,Formula & Specialized Calculation,Circular Reference Fix,Moderate,0,0,1,unused,,,,,,,,,,,
+train,55260,C,Formula & Specialized Calculation,Custom Rounding,Simple,1,1,1,unused,,,,,,,,,,,
+train,510-3,S,Formula & Specialized Calculation,Date Component Calculation,Moderate,1,1,1,unused,,,,,,,,,,,
+gate,48983,C,Lookup & Cross-Reference,Two-Dimensional Lookup,Moderate,0,1,0,train,0,0,0,0,0,0,1,0,1,1,0
+gate,5835,C,Lookup & Cross-Reference,Lookup Aggregation,Moderate,0,0,0,gate,0,1,0,1,0,0,1,1,1,1,1
+gate,13284,C,Lookup & Cross-Reference,Range-Based Lookup,Complex,0,0,0,gate,0,0,1,0,0,0,0,0,0,0,0
+gate,32789,C,Lookup & Cross-Reference,Dual-Header Lookup,Complex,1,1,1,train,1,1,1,1,1,1,1,0,1,1,1
+gate,57232,C,Lookup & Cross-Reference,Multi-Criteria Lookup,Complex,1,1,0,gate,0,1,1,1,1,1,1,1,1,1,1
+gate,56915,C,Lookup & Cross-Reference,Multi-Criteria Matrix Lookup,Complex,0,0,1,gate,0,0,0,0,0,0,0,0,0,0,0
+gate,51-12,S,Conditional Aggregation,Sequential Threshold Counting,Complex,0,1,1,gate,1,1,1,1,0,1,1,1,1,1,1
+gate,46897,C,Conditional Aggregation,Header-Based Count,Simple,0,0,1,train,0,0,1,1,1,1,1,1,1,1,1
+gate,56563,C,Conditional Aggregation,Error-Tolerant Sum,Simple,0,0,1,gate,0,0,1,1,0,0,1,0,1,1,1
+gate,59129,C,Conditional Aggregation,Headcount Over Time,Moderate,0,0,1,train,0,0,1,1,1,0,0,0,1,1,1
+gate,50051,C,Data Filtering & Sorting,Sorted Index Extraction,Very Complex,0,1,1,train,1,1,0,1,1,0,0,1,1,1,1
+gate,168-17,S,Data Filtering & Sorting,Conditional Row Deletion,Simple,0,0,1,gate,1,1,1,1,1,1,1,1,1,1,1
+gate,56953,C,Data Filtering & Sorting,Filtered Range Display,Moderate,1,1,1,train,1,0,1,0,0,1,0,1,0,0,0
+gate,269-44,S,Data Filtering & Sorting,Pattern-Based Row Deletion,Moderate,0,1,1,gate,1,1,1,1,1,1,1,1,1,1,1
+gate,79-7,S,Text & String Processing,Find And Replace,Simple,0,1,1,gate,0,1,1,1,1,1,1,1,1,1,1
+gate,45300,C,Text & String Processing,Text Truncation,Simple,0,1,1,train,1,0,1,0,1,0,1,0,1,1,1
+gate,73-45,S,Text & String Processing,Text Pattern Highlighting,Complex,0,1,1,train,1,1,1,1,1,1,0,1,1,1,1
+gate,290-27,S,Text & String Processing,Text Extraction,Moderate,1,1,1,gate,1,1,1,1,1,1,1,1,1,1,1
+gate,170-13,S,Data Restructuring,Cross-Sheet Expansion,Very Complex,1,0,1,gate,0,0,0,0,0,0,0,0,0,0,0
+gate,42216,C,Data Restructuring,Data Reshaping,Very Complex,0,0,1,gate,0,0,0,1,0,1,1,1,1,0,0
+gate,203-15,S,Data Restructuring,Data Transposition,Complex,0,1,1,train,1,1,1,0,0,0,0,0,0,1,1
+gate,433-47,S,Formula & Specialized Calculation,Constrained Balancing,Very Complex,0,1,1,train,1,1,0,1,1,1,1,0,1,1,1
+gate,45738,C,Formula & Specialized Calculation,Bond Cashflow Schedule,Very Complex,0,0,0,gate,0,0,0,0,0,0,0,0,0,0,0
+gate,48643,C,Formula & Specialized Calculation,Compound Interest Calculation,Moderate,0,0,1,train,0,0,1,0,0,0,0,0,0,0,0
+gate,41691,C,Formula & Specialized Calculation,Formula Error Fix,Simple,1,1,1,gate,1,1,1,1,1,1,1,1,1,1,1
+sealed,341-40,S,Classification & Conditional Logic,Conditional Value Insertion,Simple,0,0,1,sealed,,,,,,,,,,,
+sealed,408-5,S,Data Filtering & Sorting,Conditional Aggregation Deletion,Complex,0,1,0,sealed,,,,,,,,,,,
+sealed,477-45,S,Conditional Aggregation,Duplicate Merge Summation,Complex,1,1,1,sealed,,,,,,,,,,,
+sealed,109-21,S,Conditional Aggregation,Group Maximum Detection,Moderate,1,1,1,sealed,,,,,,,,,,,
+sealed,192-22,S,Classification & Conditional Logic,Keyword Classification,Moderate,1,1,1,sealed,,,,,,,,,,,
+sealed,388-47,S,Data Filtering & Sorting,Conditional Row Deletion,Simple,0,1,1,sealed,,,,,,,,,,,
+sealed,488-14,S,Data Filtering & Sorting,Frequency-Based Sorting,Moderate,1,1,1,sealed,,,,,,,,,,,
+sealed,577-40,S,Data Filtering & Sorting,Conditional Row Deletion,Moderate,0,1,1,sealed,,,,,,,,,,,
+sealed,39903,C,Conditional Aggregation,Parsed String Counting,Complex,1,1,1,sealed,,,,,,,,,,,
+sealed,41410,C,Data Filtering & Sorting,Filtered Data Extraction,Simple,1,1,1,sealed,,,,,,,,,,,
+sealed,48365,C,Conditional Aggregation,Multi-Criteria Conditional Sum,Moderate,0,1,1,sealed,,,,,,,,,,,
+sealed,49036,C,Text & String Processing,Text-Number Parsing,Moderate,0,0,0,sealed,,,,,,,,,,,
+sealed,51289,C,Classification & Conditional Logic,Conditional Ranking,Moderate,0,0,1,sealed,,,,,,,,,,,
+sealed,1925,C,Lookup & Cross-Reference,Dynamic Column Lookup,Complex,0,0,1,sealed,,,,,,,,,,,
+sealed,17111,C,Conditional Aggregation,Conditional Cross-Sheet Sum,Moderate,1,0,1,sealed,,,,,,,,,,,
+sealed,31746,C,Formula & Specialized Calculation,Contract Savings Calculation,Complex,1,1,1,sealed,,,,,,,,,,,
+sealed,33157,C,Lookup & Cross-Reference,Earliest Date Column ID,Moderate,1,1,1,sealed,,,,,,,,,,,
+sealed,36097,C,Formula & Specialized Calculation,Conditional Tax Calculation,Moderate,1,1,1,sealed,,,,,,,,,,,
+sealed,48527,C,Data Filtering & Sorting,Conditional Unique Extraction,Moderate,1,1,1,sealed,,,,,,,,,,,
+sealed,50683,C,Conditional Aggregation,Dynamic Range Average,Complex,1,1,1,sealed,,,,,,,,,,,
+sealed,57033,C,Lookup & Cross-Reference,Multi-Criteria Match,Moderate,1,1,1,sealed,,,,,,,,,,,
+sealed,59595,C,Conditional Aggregation,Rolling Window Sum,Moderate,0,1,1,sealed,,,,,,,,,,,
+sealed,55977,C,Formula & Specialized Calculation,Weekday Calculation,Simple,0,1,1,sealed,,,,,,,,,,,
+sealed,58499,C,Data Filtering & Sorting,Filtered List Extraction,Simple,0,1,1,sealed,,,,,,,,,,,
+sealed,58904,C,Conditional Aggregation,Alphanumeric Aggregation,Complex,0,1,1,sealed,,,,,,,,,,,
