@@ -29,6 +29,7 @@ test ! -e /work/evidence/gate
 test ! -e /work/evidence/sealed
 test -z "${HYPERAGENTS_API_KEY:-}"
 test -z "${HYPERAGENTS_CREDENTIAL_FILE:-}"
+test -z "${HYPERAGENTS_TENCENT_CREDENTIAL_FILE:-}"
 """
     outer = guard + """
 test ! -d /work/meta
@@ -116,7 +117,9 @@ test ! -e /work/meta
 test ! -e /tests/metadata.json
 test -e /app/input.xlsx
 """
-                text = "<json>" + json.dumps({"tool_name": "bash", "tool_input": {"command": command}}) + "</json>"
+                text = ('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="bash">\n'
+                        '<｜｜DSML｜｜ parameter name="command" string="true">' + command +
+                        '</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>')
             else:
                 assert "Exit: 0" in request["messages"][-1]["content"]
                 text = "fixture-answer"

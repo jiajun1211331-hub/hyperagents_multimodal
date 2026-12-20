@@ -16,7 +16,7 @@ from integrations.office import (
 )
 from integrations.office.meta_checkpoint import read
 from integrations.office.sandbox import CandidateError, InfrastructureError, encode
-from integrations.office.worker import bounded_history
+from integrations.office.worker import bounded_history, install_dsml_compat
 
 META = "/work/repo/meta_agent.py"
 TASK = "/work/repo/task_agent.py"
@@ -28,6 +28,26 @@ def version(data):
 
 
 class TestPinnedRoute(unittest.TestCase):
+    def test_dsml_delimiters_and_retry(self):
+        from agent import llm_withtools as tools
+
+        with patch.object(tools, "deepseek_tool_uses", tools.deepseek_tool_uses), \
+                patch.object(tools, "should_retry_tool_use", tools.should_retry_tool_use):
+            install_dsml_compat(tools)
+            expected = [{"tool_name": "bash", "tool_input": {"command": "echo 1\necho 2"}}]
+            for bar in ("｜", "｜｜", "|", "||"):
+                tag = f"{bar}DSML{bar}"
+                text = (f'<{tag} calls>\n<{tag} invoke name="bash">\n'
+                        f'<{tag} parameter name="command" string="true">echo 1\necho 2'
+                        f'</{tag} parameter>\n</{tag} invoke>\n</{tag} calls>')
+                self.assertEqual(tools.check_for_tool_uses(text), expected)
+                self.assertFalse(tools.should_retry_tool_use(text, expected))
+                partial = text.split(f"</{tag} invoke>")[0]
+                self.assertIsNone(tools.check_for_tool_uses(partial))
+                self.assertTrue(tools.should_retry_tool_use(partial))
+            self.assertEqual(tools.check_for_tool_uses("<json>" + json.dumps(expected[0]) + "</json>"), expected)
+            self.assertFalse(tools.should_retry_tool_use('Done.'))
+
     def test_route_and_credential_isolation(self):
         self.assertEqual(sandbox.model_route("tencent"), (
             "deepseek-v4.1-flash-1017", "https://tokenhub.tencentmaas.com/plan/v3"))

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,25 @@ BOUNDED = {"meta_propose", "meta_adapt", "meta_transfer", "task_v2"}
 MAX_TURN = 24000
 MAX_HISTORY = 180000
 truncations = []
+
+
+def install_dsml_compat(tools):
+    """Normalize DeepSeek's doubled delimiters only while parsing, retaining the raw trace."""
+    parse = tools.deepseek_tool_uses
+    retry = tools.should_retry_tool_use
+    marker = re.compile(r"(<\/?)[｜|]{1,2}DSML[｜|]{1,2}(?=\s*(?:invoke|parameter)\b)")
+
+    def normalize(response):
+        return marker.sub(r"\1｜DSML｜", response)
+
+    def parse_dsml(response):
+        return parse(normalize(response))
+
+    def retry_incomplete(response, tool_uses=None):
+        return retry(normalize(response), tool_uses)
+
+    tools.deepseek_tool_uses = parse_dsml
+    tools.should_retry_tool_use = retry_incomplete
 
 
 def bounded_history(messages, events):
@@ -80,6 +100,8 @@ def main():
     llm.get_response_from_llm = complete
 
     from agent import llm_withtools
+    if mode in BOUNDED:
+        install_dsml_compat(llm_withtools)
     llm_withtools.get_response_from_llm = complete
     original_chat = llm_withtools.chat_with_agent
 
