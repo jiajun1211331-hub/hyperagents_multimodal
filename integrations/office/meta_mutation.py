@@ -126,7 +126,9 @@ def edit_session(folder, phase, invoke, frozen=None):
     except (CandidateError, InfrastructureError) as exc:
         details = dict(usage=getattr(exc, "usage", []), summary=getattr(exc, "last_response", ""),
                        error=type(exc).__name__, seconds=time.monotonic() - started)
-        atomically_write(folder / f"{phase}_calls.json", encode(details))
+        name = (f"{phase}_interrupted_{time.time_ns()}" if isinstance(exc, InfrastructureError)
+                else f"{phase}_calls")
+        atomically_write(folder / f"{name}.json", encode(details))
         raise
     details = dict(usage=usage, summary=result["last_response"], seconds=time.monotonic() - started,
                    truncations=result.get("truncations", []), executed=result.get("executed", {}))

@@ -85,7 +85,12 @@ def edit_stage(folder, stage, inputs, generate, *, validate=True):
 
 def is_meta_run(run):
     path = run / "experiment.json"
-    return path.exists() and read(path).get("protocol") == PROTOCOL
+    config = read(path) if path.exists() else {}
+    if config.get("protocol") == PROTOCOL:
+        return True
+    if config.get("parent_selection") == "meta_greedy" or (run / "e0.json").exists():
+        raise ValueError("missing or incompatible meta_greedy protocol")
+    return False
 
 
 def selection(run, archive):
@@ -110,6 +115,9 @@ def resolve_version(reference, run, *, task=False):
     complete = read(run / "complete.json")
     archive = ["initial", *range(1, config["max_generation"] + 1)]
     locked = selection(run, archive)
+    experiment_id = hashlib.sha256(encode(config)).hexdigest()
+    if read(run / "gen_initial/metadata.json")["experiment"] != experiment_id:
+        raise ValueError("source configuration changed")
     if (complete["archive"] != archive or complete["best"] != locked["genid"]
             or read(run / "best.json") != locked or read(run / "lineage.json")["lineage"] != locked["lineage"]):
         raise ValueError("source lineage changed")

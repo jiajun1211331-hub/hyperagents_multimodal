@@ -15,6 +15,22 @@ python generate_loop.py --domains spreadsheetbench \
   --output_dir_parent ../hyperagents-runs
 ```
 
+### Meta-only selection on Verified400 quota v2
+
+Use `--parent_selection meta_greedy` for the fixed 1B protocol. Each proposal edits
+only Meta. Every frozen Meta, including M0, adapts a fresh T0 once from the same
+50 training examples. Only a strict improvement on 25 Gate tasks promotes a Meta.
+After 20 attempts the driver locks the selection and scores the initial and
+winning adaptations on Sealed. OfficeQA transfer is a separate command.
+
+See the [1B runbook](splits/verified400-quota-v2/RUNBOOK.md) for offline preparation,
+four known control exceptions, validation, resume and transfer by accepted depth.
+The following command only checks an existing task package and the original agents.
+
+```bash
+python -m integrations.office.verified400_v2 --tasks "$JOB/inputs/tasks"
+```
+
 ### Greedy SpreadsheetBench selection
 
 For a new run replace `--parent_selection score_child_prop` above with

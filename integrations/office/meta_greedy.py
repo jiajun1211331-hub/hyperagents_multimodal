@@ -6,7 +6,7 @@ import random
 import uuid
 
 from .benchmarks import atomically_write, case_fingerprint
-from .experiment import base_sources, git, read_snapshot, save_chain, source_fingerprint
+from .experiment import ROOT, base_sources, git, read_snapshot, save_chain, source_fingerprint
 from .greedy import GreedyChain
 from .meta_checkpoint import confirm, edit_stage, read, selection
 from .meta_evaluation import (
@@ -14,7 +14,7 @@ from .meta_evaluation import (
 )
 from .meta_mutation import implementation, propose
 from .sandbox import API_BASE, MAX_CALLS, MODEL, OFFLINE, PHASES, WORKER, CandidateError, encode
-from .verified400_v2 import BASE_SHA, PROTOCOL, SELECTION_SHA, image_id
+from .verified400_v2 import BASE_SHA, PACKAGE_SHA, PROTOCOL, SELECTION_SHA, image_id
 
 
 def outer_evidence(run, train, archive, parent):
@@ -63,9 +63,11 @@ def experiment_key(opts, run, cases, initial):
         raise ValueError("expected the original M0 and T0 sources")
     stamp = run / "experiment.json"
     run_id = read(stamp)["run_id"] if stamp.exists() else uuid.uuid4().hex
+    runner = [ROOT / "generate_loop.py", *(ROOT / "integrations/office").glob("*.py")]
     config = dict(protocol=PROTOCOL, run_id=run_id, parent_selection="meta_greedy",
                   head=git("rev-parse", "HEAD").decode().strip(), baseline=digest,
-                  selection=SELECTION_SHA, image_id=image_id(), api_base=API_BASE, model=MODEL,
+                  runner_sha256=source_fingerprint({p.name: p.read_bytes() for p in runner}),
+                  selection=SELECTION_SHA, package=PACKAGE_SHA, image_id=image_id(), api_base=API_BASE, model=MODEL,
                   worker_sha256=hashlib.sha256(WORKER).hexdigest(),
                   prompt_sha256=hashlib.sha256(encode([OFFLINE, PHASES])).hexdigest(),
                   max_calls=MAX_CALLS, max_tokens=16384, edit_timeout=3600, task_timeout=1200,
@@ -144,7 +146,7 @@ def run_meta_greedy(opts, run, cases):
         if not (run / f"gen_{len(archive)}/metadata.json").exists():
             atomically_write(previous, b"".join(lines))
             save_chain(run, chain)
-        print(f"Meta {node} {decision['reason']}, parent for next attempt: {chain.head}", flush=True)
+        print(f"Meta {node} {decision['reason']}, incumbent {chain.head}", flush=True)
 
     # Freeze selection before any held-out evaluation. Never adapt again for Sealed.
     confirm(run / "best.json", selection(run, archive))
