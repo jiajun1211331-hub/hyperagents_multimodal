@@ -44,7 +44,7 @@ class GreedyChain:
             reason = "invalid"
 
         accepted = reason in ("initial", "improved")
-        meta_changed = "meta_agent.py" in proposal["changed"]
+        meta_changed = proposal.get("meta_changed", "meta_agent.py" in proposal["changed"])
         if accepted:
             self.lineage.append(node)
             self.passed = passed
