@@ -23,7 +23,7 @@ GRADER = {
 }
 PROTOCOL = "verified400-quota-v2/1B"
 ATTEMPTS = 20
-WORKERS = 8
+WORKERS = (8, 4)
 
 
 def sha(path):
@@ -38,8 +38,8 @@ def image_id():
 
 def check_options(opts, run):
     if (opts.domains != ["spreadsheetbench"] or opts.max_generation != ATTEMPTS
-            or opts.eval_workers != WORKERS or opts.seed != 0 or not opts.skip_staged_eval):
-        raise ValueError("meta_greedy requires spreadsheetbench, 20 attempts, 8 workers, seed 0, --skip_staged_eval")
+            or opts.eval_workers not in WORKERS or opts.seed != 0 or not opts.skip_staged_eval):
+        raise ValueError("meta_greedy requires spreadsheetbench, 20 attempts, 8 or 4 workers, seed 0, --skip_staged_eval")
     incompatible = ("greedy_from", "office_smoke", "reset_task_agent", "reset_meta_agent",
                     "copy_root_dir", "agent_archive_path", "eval_samples", "meta_patch_files",
                     "run_baseline", "eval_test", "edit_select_parent")

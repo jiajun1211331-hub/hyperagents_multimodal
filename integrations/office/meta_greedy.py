@@ -62,7 +62,16 @@ def experiment_key(opts, run, cases, initial):
     if digest != BASE_SHA:
         raise ValueError("expected the original M0 and T0 sources")
     stamp = run / "experiment.json"
-    run_id = read(stamp)["run_id"] if stamp.exists() else uuid.uuid4().hex
+    original = read(stamp) if stamp.exists() else None
+    run_id = original["run_id"] if original else uuid.uuid4().hex
+    # Lowering concurrency only changes scheduling. Keep the experiment key and
+    # every model, scoring, evidence and artifact fingerprint unchanged.
+    limit = run / "worker-limit.json"
+    workers = original["eval_workers"] if original else opts.eval_workers
+    if opts.eval_workers != workers and (workers, opts.eval_workers) != (8, 4):
+        raise ValueError("only a reduction from 8 to 4 workers is supported")
+    if limit.exists() and opts.eval_workers != 4:
+        raise ValueError("resume this run with --eval_workers 4")
     runner = [ROOT / "generate_loop.py", *(ROOT / "integrations/office").glob("*.py")]
     config = dict(protocol=PROTOCOL, run_id=run_id, parent_selection="meta_greedy",
                   head=git("rev-parse", "HEAD").decode().strip(), baseline=digest,
@@ -72,9 +81,11 @@ def experiment_key(opts, run, cases, initial):
                   prompt_sha256=hashlib.sha256(encode([OFFLINE, PHASES])).hexdigest(),
                   max_calls=MAX_CALLS, max_tokens=16384, edit_timeout=3600, task_timeout=1200,
                   temperature=0, seed=opts.seed, max_generation=opts.max_generation,
-                  eval_workers=opts.eval_workers,
+                  eval_workers=workers,
                   partitions={role: case_fingerprint(group) for role, group in cases.items()})
     confirm(stamp, config)
+    if workers != opts.eval_workers or limit.exists():
+        confirm(limit, dict(run_id=run_id, original=8, effective=4))
     return hashlib.sha256(encode(config)).hexdigest()
 
 
@@ -122,6 +133,7 @@ def attempt(opts, run, experiment_id, cases, initial, evidence, archive, parent,
 def run_meta_greedy(opts, run, cases):
     initial = base_sources()
     experiment_id = experiment_key(opts, run, cases, initial)
+    print(f"meta_greedy using {opts.eval_workers} workers and {MODEL}", flush=True)
     evidence = fixed_evidence(run, experiment_id, cases, initial, opts.eval_workers)
     chain = GreedyChain(len(cases["gate"]))
     archive, seen = [], set()

@@ -130,7 +130,15 @@ class TestMetaGreedy(unittest.TestCase):
         with self.assertRaisesRegex(InfrastructureError, "verifier interrupted"):
             self.drive()
         self.assertFalse((self.run / "best.json").exists())
+        config = (self.run / "experiment.json").read_bytes()
+        self.opts.eval_workers = 4
         self.assertEqual(self.drive(), 5)
+        self.assertEqual((self.run / "experiment.json").read_bytes(), config)
+        self.assertEqual(read(self.run / "worker-limit.json")["effective"], 4)
+        self.opts.eval_workers = 8
+        with self.assertRaisesRegex(ValueError, "eval_workers 4"):
+            self.drive()
+        self.opts.eval_workers = 4
         self.assertEqual(self.parents, [0, 1, 1, 1, 1] + [5] * 15)
         self.assertEqual(self.versions, [0, 1, 2, 3, 5, 6, 7, 8, 5])
         self.assertEqual(len(self.evidence), 1)
@@ -246,6 +254,7 @@ class TestBoundaries(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             verified400_v2.check_options(opts, root)
+            verified400_v2.check_options(SimpleNamespace(**{**vars(opts), "eval_workers": 4}), root)
             for key, value in dict(greedy_from="/old", office_smoke=1, seed=2, eval_workers=2,
                                    max_generation=19, domains=["officeqa"], eval_samples=[1]).items():
                 with self.subTest(key=key), self.assertRaises(ValueError):
