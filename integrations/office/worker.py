@@ -18,7 +18,7 @@ MAX_HISTORY = 180000
 truncations = []
 
 
-def install_dsml_compat(tools, *, tree=False):
+def install_dsml_compat(tools):
     """Normalize DeepSeek's doubled delimiters only while parsing, retaining the raw trace."""
     parse = tools.deepseek_tool_uses
     retry = tools.should_retry_tool_use
@@ -31,10 +31,6 @@ def install_dsml_compat(tools, *, tree=False):
         return parse(normalize(response))
 
     def retry_incomplete(response, tool_uses=None):
-        # Tencent sometimes emits a calls block with parameters but no invoke.
-        # Let the existing bounded retry loop request JSON. Never guess a tool.
-        if tree and not tool_uses and re.match(r"\s*<[｜|]{1,2}DSML[｜|]{1,2}\s*(?:calls|parameter)\b", response):
-            return True
         return retry(normalize(response), tool_uses)
 
     tools.deepseek_tool_uses = parse_dsml
@@ -105,7 +101,7 @@ def main():
 
     from agent import llm_withtools
     if mode in BOUNDED and hasattr(llm_withtools, "deepseek_tool_uses") and hasattr(llm_withtools, "should_retry_tool_use"):
-        install_dsml_compat(llm_withtools, tree=mode == "meta_tree")
+        install_dsml_compat(llm_withtools)
     llm_withtools.get_response_from_llm = complete
     original_chat = llm_withtools.chat_with_agent
 

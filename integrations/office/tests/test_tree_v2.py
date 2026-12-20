@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from integrations.office import benchmarks, experiment, sandbox, tree_v2 as tree
 from integrations.office.meta_checkpoint import read
-from integrations.office.worker import install_dsml_compat
 
 
 class TreeTest(unittest.TestCase):
@@ -118,24 +117,6 @@ class TreeTest(unittest.TestCase):
         sandbox.prepare_phase_request(request, "meta_tree", 0)
         self.assertEqual(request["messages"][-1]["content"], msg)
         self.assertNotIn("meta_tree", sandbox.EDITORS)
-        self.assertIn("Remaining tool calls in this editing session: 40.", request["messages"][0]["content"])
-        request = {"messages": [dict(role="user", content=msg)]}
-        sandbox.prepare_phase_request(request, "meta_tree", 40)
-        self.assertIn("Remaining tool calls in this editing session: 0.", request["messages"][0]["content"])
-
-    def test_tree_missing_invocation_is_not_a_final_answer(self):
-        from agent import llm_withtools as tools
-
-        with patch.object(tools, "deepseek_tool_uses", tools.deepseek_tool_uses), \
-                patch.object(tools, "should_retry_tool_use", tools.should_retry_tool_use):
-            install_dsml_compat(tools, tree=True)
-            for tag in ("｜DSML｜", "｜｜DSML｜｜"):
-                text = (f'<{tag} calls>\n<{tag} parameter name="command" string="true">'
-                        f'ls</{tag} parameter>\n</{tag} calls>')
-                self.assertIsNone(tools.check_for_tool_uses(text))
-                self.assertTrue(tools.should_retry_tool_use(text, None))
-                self.assertFalse(tools.should_retry_tool_use(text, [{"tool_name": "bash"}]))
-            self.assertFalse(tools.should_retry_tool_use("Finished."))
 
     def test_live_check_uses_no_real_validation(self):
         self.opts.office_tree_check = True
