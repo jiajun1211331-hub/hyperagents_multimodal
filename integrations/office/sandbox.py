@@ -81,6 +81,9 @@ def prepare_phase_request(request, mode, completed):
     request["temperature"] = 0
     messages = request["messages"]
     messages.insert(0, {"role": "system", "content": OFFLINE + PHASES[mode]})
+    if mode == "meta_tree":
+        # Keep the upstream instruction and the whole-repository edit scope.
+        messages[0]["content"] += EDIT_BUDGET.format(remaining=MAX_CALLS - completed - 1)
     if mode in EDITORS and len(messages) > 1 and messages[1].get("role") == "user":
         # M0's upstream instruction conflicts with the frozen phase contract.
         messages[1] = dict(messages[1], content=messages[1]["content"].replace(

@@ -154,6 +154,9 @@ Meta and shared tools together. There is no frozen-Task adaptation phase.
 The editor sees Train history only. Val drives parent selection. Empty patches
 skip evaluation and still count as attempts. If the parent Meta fails to run,
 the parent is marked invalid, with the upstream exception for the initial node.
+The tree editor receives its remaining tool budget in the runtime message.
+Malformed DeepSeek tool blocks without an invocation use the existing JSON
+retry loop and count against the same 40 tool exchanges.
 
 Run from the shared RSI directory on jiajun_cpu. Set the Tencent credential
 file path in the host environment as described in the v2 runbook. Each job
