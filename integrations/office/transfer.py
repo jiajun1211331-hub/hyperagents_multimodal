@@ -86,8 +86,16 @@ def evidence(support, folder):
     return files
 
 
-def adapt_once(task, meta, support, folder, remaining):
+def invoke_frozen(image, mode, task, meta, feedback, remaining, collect):
+    """Load the fixed Meta first on sys.path and supply a separate editable Task tree."""
     frozen = {k.replace("/work/repo/", "/work/meta/", 1): v for k, v in meta.items()}
+    if not all(k.startswith("/work/evidence/") and ".." not in Path(k).parts for k in feedback):
+        raise ValueError("unexpected evidence path")
+    return run_worker(image, mode, {**task, **frozen, **feedback}, timeout=3600,
+                      iterations=remaining, collect=collect)
+
+
+def adapt_once(task, meta, support, folder, remaining):
 
     def collect(container):
         trace = get_files(container, "/work/trace.txt", missing=True)
@@ -95,9 +103,8 @@ def adapt_once(task, meta, support, folder, remaining):
             atomically_write(folder / "meta_trace.txt", trace["trace.txt"])
         return validated_sources(container)
 
-    _, usage, child = run_worker(
-        OFFICEQA_IMAGE, "transfer", {**task, **frozen, **evidence(support, folder / "support")},
-        timeout=3600, iterations=remaining, collect=collect,
+    _, usage, child = invoke_frozen(
+        OFFICEQA_IMAGE, "transfer", task, meta, evidence(support, folder / "support"), remaining, collect,
     )
     # Never propagate edits to the worker tree's unused Meta entry point.
     child["/work/repo/meta_agent.py"] = task["/work/repo/meta_agent.py"]

@@ -21,6 +21,7 @@ class Case:
     image: str
     timeout: int
     instruction_prefix: str = ""
+    worker_mode: str = "task"
 
 
 def spreadsheet_cases(selection, tasks):
@@ -101,11 +102,11 @@ def score_case(case, candidate, output, identity):
 
     try:
         result, usage, artifacts = run_worker(
-            case.image, "task", files, timeout=case.timeout, collect=collect
+            case.image, case.worker_mode, files, timeout=case.timeout, collect=collect
         )
         error = None
     except CandidateError as exc:
-        result, usage, artifacts, error = {"final": ""}, [], {}, str(exc)
+        result, usage, artifacts, error = {"final": ""}, getattr(exc, "usage", []), {}, str(exc)
     final = result.get("final", "")
     if "trace.txt" in artifacts:
         atomically_write(output / "trace.txt", artifacts["trace.txt"])
@@ -125,7 +126,7 @@ def score_case(case, candidate, output, identity):
     if score not in (0, 1):
         raise InfrastructureError(f"unexpected reward on {case.key}")
     result = {"id": case.key, "score": score, "identity": identity, "final": final,
-              "candidate_error": error, "usage": usage}
+              "candidate_error": error, "usage": usage, "truncations": result.get("truncations", [])}
     atomically_write(result_path, encode(result))
     return result
 
@@ -134,6 +135,8 @@ def case_fingerprint(cases):
     digest = hashlib.sha256()
     for case in cases:
         digest.update(encode([case.domain, case.key, case.image]))
+        if case.worker_mode != "task":
+            digest.update(encode([case.worker_mode, case.timeout]))
         if case.instruction_prefix:
             digest.update(hashlib.sha256(case.instruction_prefix.encode()).digest())
         for entry in [case.path / "instruction.md", case.path / "task.toml",
