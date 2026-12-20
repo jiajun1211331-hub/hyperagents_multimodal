@@ -37,6 +37,8 @@ OFFLINE = (
 TASK_EDIT = (
     "The Meta Agent under /work/meta is frozen. Only change task_agent.py, task_utils/ or "
     "agent/tools/ under /work/repo. Preserve the TaskAgent interface and the shared runtime. "
+    "agent/llm_withtools.py and agent/llm.py are read-only. Implement any error handling "
+    "inside TaskAgent or its helpers. If a write is denied, continue within the allowed paths. "
     "Do not leave experiments or scratch files in the repository. "
 )
 EDIT_RUNTIME = (
@@ -68,12 +70,21 @@ PHASES = {
 }
 
 
+EDITORS = {"meta_adapt", "meta_transfer", "meta_propose"}
+EDITOR_UID = 65534
+
+
 def prepare_phase_request(request, mode, completed):
     """Only editors see the host's remaining budget, even after history truncation."""
     request["temperature"] = 0
     messages = request["messages"]
     messages.insert(0, {"role": "system", "content": OFFLINE + PHASES[mode]})
-    if mode != "task_v2" and messages[-1].get("role") == "user":
+    if mode in EDITORS and len(messages) > 1 and messages[1].get("role") == "user":
+        # M0's upstream instruction conflicts with the frozen phase contract.
+        messages[1] = dict(messages[1], content=messages[1]["content"].replace(
+            "Modify any part of the codebase at `/work/repo`.",
+            "Apply the current phase's permitted changes in /work/repo."))
+    if mode in EDITORS and messages[-1].get("role") == "user":
         # The last model reply cannot execute a tool. Do not count it as an action.
         notice = EDIT_BUDGET.format(remaining=MAX_CALLS - completed - 1)
         messages[-1] = dict(messages[-1], content=messages[-1]["content"] + notice)
@@ -110,13 +121,34 @@ def read_tar(blocks, limit=MAX_ARTIFACT, *, regular_only=False):
     return result
 
 
-def put_files(container, files):
+def put_files(container, files, *, mode=None):
     with io.BytesIO() as buffer:
         with tarfile.open(fileobj=buffer, mode="w") as archive:
+            if mode in EDITORS:
+                from .meta_mutation import REPO, meta_path, task_path
+
+                allowed = meta_path if mode == "meta_propose" else task_path
+                writable = {p for p in files if p.startswith(REPO) and allowed(p.removeprefix(REPO))}
+                writable_dirs = {d.as_posix() for p in writable for d in Path(p).parents
+                                 if d.as_posix().startswith(REPO)}
+                # Sticky roots permit Git and atomic saves without allowing a
+                # rename/unlink of root-owned files or the frozen source tree.
+                directories = {"/work", "/work/repo"}
+                for path in files:
+                    directories.update(p.as_posix() for p in Path(path).parents if p != Path("/"))
+                for path in sorted(directories):
+                    item = tarfile.TarInfo(path.lstrip("/"))
+                    item.type = tarfile.DIRTYPE
+                    item.mode = 0o1777 if path in ("/work", "/work/repo") else 0o755
+                    if path in writable_dirs:
+                        item.uid = item.gid = EDITOR_UID
+                    archive.addfile(item)
             for path, data in files.items():
                 item = tarfile.TarInfo(path.lstrip("/"))
                 item.size = len(data)
                 item.mode = 0o644
+                if mode in EDITORS and path in writable:
+                    item.uid = item.gid = EDITOR_UID
                 archive.addfile(item, io.BytesIO(data))
         container.put_archive("/", buffer.getvalue())
 
@@ -203,16 +235,20 @@ def completion(request, usage):
     return {"text": content, "usage": usage[-1]}
 
 
-def create_container(client, image, command):
+def create_container(client, image, command, *, mode=None):
     from docker.types import LogConfig, Ulimit
 
+    editor = mode in EDITORS
+    git_env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+               "GIT_CONFIG_VALUE_0": "/work/repo"} if editor else {}
     return client.containers.create(
         image, entrypoint=command, network_disabled=True, network_mode="none",
+        user=f"{EDITOR_UID}:{EDITOR_UID}" if editor else None,
         stdin_open=True, cap_drop=["ALL"], security_opt=["no-new-privileges"],
         mem_limit="4g", nano_cpus=2 * 10**9, pids_limit=128,
         ulimits=[Ulimit(name="fsize", soft=MAX_ARTIFACT, hard=MAX_ARTIFACT)],
         log_config=LogConfig(type="json-file", config={"max-size": "2m", "max-file": "1"}),
-        environment={"HOME": "/work", "TMPDIR": "/tmp", "PYTHONDONTWRITEBYTECODE": "1",
+        environment={**git_env, "HOME": "/work", "TMPDIR": "/tmp", "PYTHONDONTWRITEBYTECODE": "1",
                      "HYPERAGENTS_WORKER_MODEL": MODEL,
                      "MPLCONFIGDIR": "/tmp/matplotlib", "PATH": "/usr/bin:/usr/local/bin:/bin"},
     )
@@ -223,13 +259,13 @@ def run_worker(image, mode, files, *, timeout, collect, iterations=0):
 
     with closing(docker.from_env(timeout=180)) as client:
         container = create_container(
-            client, image, ["/usr/bin/python3", "-B", "/office_worker.py", mode, str(iterations)]
+            client, image, ["/usr/bin/python3", "-B", "/office_worker.py", mode, str(iterations)], mode=mode
         )
         child = None
         usage = []
         last_response = ""
         try:
-            put_files(container, {"/office_worker.py": WORKER, **files})
+            put_files(container, {"/office_worker.py": WORKER, **files}, mode=mode)
             # Attach to the container's stdio. Model credentials and the Docker
             # socket stay in the launcher. The candidate has no network interface.
             child = subprocess.Popen(

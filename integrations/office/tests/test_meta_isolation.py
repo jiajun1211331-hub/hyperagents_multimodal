@@ -33,6 +33,9 @@ test -z "${HYPERAGENTS_TENCENT_CREDENTIAL_FILE:-}"
 """
     outer = guard + """
 test ! -d /work/meta
+test "$(id -u)" != 0
+if echo restricted >> task_agent.py; then exit 21; fi
+if mv task_agent.py /tmp/task.py; then exit 22; fi
 test -f /work/evidence/index.json
 mkdir meta_utils
 echo 'def message(): return "diagnose-first"' > meta_utils/check.py
@@ -41,6 +44,13 @@ sed -i 's/Modify any part/{message()} Modify any part/' meta_agent.py
 """
     inner = guard + """
 test -f /work/meta/meta_agent.py
+test "$(id -u)" != 0
+if echo forbidden >> /work/meta/meta_agent.py; then exit 20; fi
+if echo forbidden >> agent/llm_withtools.py; then exit 21; fi
+if sed -i '1i forbidden' agent/llm_withtools.py; then exit 22; fi
+if mv agent /tmp/agent; then exit 23; fi
+test -w agent/tools/bash.py
+git status --short
 test -f /work/evidence/index.json
 test ! -e /work/repo/meta_utils
 ! grep -q diagnose-first /work/repo/meta_agent.py
@@ -49,8 +59,8 @@ echo 'edited_once = True' >> task_agent.py
 """
     commands = iter([
         ("meta_adapt", inner), ("meta_propose", outer), ("meta_adapt", inner),
-        ("meta_adapt", inner + "echo '# forbidden' >> /work/meta/meta_agent.py\n"),
-        ("meta_propose", guard + "echo '# forbidden' >> task_agent.py\n"),
+        ("meta_adapt", inner + "echo invalid > rogue.py\n"),
+        ("meta_propose", guard + "echo invalid > rogue.py\n"),
         ("meta_transfer", guard + "test -f /work/evidence/demo/result.json\necho 'target = True' >> task_agent.py"),
     ])
     sessions = []
@@ -64,6 +74,7 @@ echo 'edited_once = True' >> task_agent.py
             assert request["messages"][0] == {"role": "system", "content": sandbox.OFFLINE + sandbox.PHASES[phase]}
             if sessions and phase in ("meta_adapt", "meta_transfer"):
                 assert "diagnose-first" in request["messages"][-1]["content"]
+            assert "Modify any part of the codebase" not in request["messages"][-1]["content"]
             sessions.append(phase)
             text = "<json>" + json.dumps({"tool_name": "bash", "tool_input": {"command": command}}) + "</json>"
         else:
@@ -89,7 +100,7 @@ echo 'edited_once = True' >> task_agent.py
         assert "meta_utils/check.py" in calls["executed"]
         sandbox.run_worker(sandbox.SPREADSHEET_IMAGE, "validate_v2", child, timeout=60, collect=lambda _: None)
         for edit, reason in (
-            (lambda: adapt_initial(base, candidate, base, evidence, folders[3]), "frozen Meta"),
+            (lambda: adapt_initial(base, candidate, base, evidence, folders[3]), "out-of-scope"),
             (lambda: propose(base, evidence, folders[4], 18, set()), "out-of-scope"),
         ):
             try:
